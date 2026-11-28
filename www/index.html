@@ -15,27 +15,27 @@
     <img class="home-logo-img" src="assets/app-icon.png" alt="SC Fast View">
     <div class="home-head-text">
       <div class="home-title">SC Fast View</div>
-      <div class="home-sub">عارض DWG و DXF — سريع ومن غير إعلانات</div>
+      <div class="home-sub" data-i18n="homeSub">عارض DWG و DXF — سريع ومن غير إعلانات</div>
     </div>
   </header>
 
   <!-- بحث داخل التطبيق -->
   <div class="search-wrap">
     <span class="search-icon">🔍</span>
-    <input type="search" id="searchInput" placeholder="دوّر على ملف… اكتب اسم الرسمة" autocomplete="off">
-    <button class="search-clear hidden" id="btnClearSearch" title="مسح البحث">✕</button>
+    <input type="search" id="searchInput" data-i18n-ph="searchPh" placeholder="دوّر على ملف… اكتب اسم الرسمة" autocomplete="off">
+    <button class="search-clear hidden" id="btnClearSearch" data-i18n-title="clearSearchTitle" title="مسح البحث">✕</button>
   </div>
 
   <div class="chips-row" id="typeChips">
-    <button class="chip active" data-type="all">الكل</button>
+    <button class="chip active" data-type="all" data-i18n="chipAll">الكل</button>
     <button class="chip" data-type="dwg">DWG</button>
     <button class="chip" data-type="dxf">DXF</button>
   </div>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="recent">الأخيرة</button>
-    <button class="tab" data-tab="favorites">المفضلة ⭐</button>
-    <button class="tab" data-tab="drawings">الرسومات</button>
+    <button class="tab active" data-tab="recent" data-i18n="tabRecent">الأخيرة</button>
+    <button class="tab" data-tab="favorites" data-i18n="tabFavorites">المفضلة ⭐</button>
+    <button class="tab" data-tab="drawings" data-i18n="tabDrawings">الرسومات</button>
   </nav>
 
   <main class="file-list" id="fileList"></main>
@@ -43,36 +43,36 @@
   <div class="home-empty" id="homeEmpty">
     <div class="empty-card">
       <div class="empty-art">📐</div>
-      <div class="empty-title">لسه مفيش رسومات هنا</div>
-      <p class="empty-sub">افتح أول ملف DWG أو DXF — هيتحفظ هنا وتقدر تدوّر عليه بعد كده بالاسم</p>
-      <button class="big-btn" id="btnOpenHome">📂 افتح ملف DWG أو DXF</button>
-      <button class="big-btn ghost" id="btnDemoHome">🏠 جرّب الرسمة التجريبية</button>
-      <div class="dwg-note">
+      <div class="empty-title" data-i18n="emptyTitle">لسه مفيش رسومات هنا</div>
+      <p class="empty-sub" data-i18n="emptySub">افتح أول ملف DWG أو DXF — هيتحفظ هنا وتقدر تدوّر عليه بعد كده بالاسم</p>
+      <button class="big-btn" id="btnOpenHome" data-i18n="btnOpenHome">📂 افتح ملف DWG أو DXF</button>
+      <button class="big-btn ghost" id="btnDemoHome" data-i18n="btnDemoHome">🏠 جرّب الرسمة التجريبية</button>
+      <div class="dwg-note" data-i18n-html="dwgNote">
         <b>ملفات DWG؟</b>
         التطبيق بيفتح ملفات <b>DWG</b> و <b>DXF</b> مباشرة من غير تحويل ولا إنترنت — دوس على + واختار الملف.
       </div>
     </div>
   </div>
 
-  <button class="fab" id="btnFab" title="افتح ملف">+</button>
+  <button class="fab" id="btnFab" data-i18n-title="fabTitle" title="افتح ملف">+</button>
 
   <footer class="bottom-nav">
-    <button class="nav-btn active" data-nav="home">🏠<span>الرئيسية</span></button>
-    <button class="nav-btn" data-nav="viewer">📐<span>الرسومات</span></button>
-    <button class="nav-btn" data-nav="settings">⚙️<span>الإعدادات</span></button>
+    <button class="nav-btn active" data-nav="home">🏠<span data-i18n="navHome">الرئيسية</span></button>
+    <button class="nav-btn" data-nav="viewer">📐<span data-i18n="navDrawings">الرسومات</span></button>
+    <button class="nav-btn" data-nav="settings">⚙️<span data-i18n="navSettings">الإعدادات</span></button>
   </footer>
 </section>
 
 <!-- ============ VIEWER SCREEN ============ -->
 <section id="screenViewer" class="screen hidden">
   <header class="topbar">
-    <button class="icon-btn" id="btnBack" title="رجوع" aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
-    <div class="filename" id="fileName">مفيش ملف مفتوح</div>
-    <button class="icon-btn" id="btnUndo" title="تراجع" aria-label="تراجع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
-    <button class="icon-btn" id="btnRedo" title="إعادة" aria-label="إعادة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
-    <button class="icon-btn" id="btnSearch" title="بحث في الرسمة" aria-label="بحث في الرسمة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
-    <button class="icon-btn" id="btnFit" title="ملاءمة" aria-label="ملاءمة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
-    <button class="icon-btn" id="btnTheme" title="فاتح / غامق" aria-label="فاتح / غامق"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+    <button class="icon-btn" id="btnBack" data-i18n-title="backTitle" data-i18n-aria="backTitle" title="رجوع" aria-label="رجوع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
+    <div class="filename" id="fileName" data-i18n="noFileOpen">مفيش ملف مفتوح</div>
+    <button class="icon-btn" id="btnUndo" data-i18n-title="undoTitle" data-i18n-aria="undoTitle" title="تراجع" aria-label="تراجع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+    <button class="icon-btn" id="btnRedo" data-i18n-title="redoTitle" data-i18n-aria="redoTitle" title="إعادة" aria-label="إعادة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+    <button class="icon-btn" id="btnSearch" data-i18n-title="searchTitle" data-i18n-aria="searchTitle" title="بحث في الرسمة" aria-label="بحث في الرسمة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button>
+    <button class="icon-btn" id="btnFit" data-i18n-title="fitTitle" data-i18n-aria="fitTitle" title="ملاءمة" aria-label="ملاءمة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+    <button class="icon-btn" id="btnTheme" data-i18n-title="themeTitle" data-i18n-aria="themeTitle" title="فاتح / غامق" aria-label="فاتح / غامق"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
   </header>
 
   <main class="stage" id="stage">
@@ -80,59 +80,59 @@
     <div class="info-bar hidden" id="infoBar"></div>
     <div class="measure-label" id="measureLabel"></div>
     <div class="zoom-fab">
-      <button id="btnZoomIn" title="تكبير">+</button>
-      <button id="btnZoomOut" title="تصغير">−</button>
+      <button id="btnZoomIn" data-i18n-title="zoomInTitle" title="تكبير">+</button>
+      <button id="btnZoomOut" data-i18n-title="zoomOutTitle" title="تصغير">−</button>
     </div>
     <div class="edit-bar hidden" id="editBar">
-      <button id="btnEditMove">↔️ نقل</button>
-      <button id="btnEditDelete">🗑️ حذف</button>
-      <button id="btnEditCancel">✕ إلغاء</button>
+      <button id="btnEditMove" data-i18n="editMove">↔️ نقل</button>
+      <button id="btnEditDelete" data-i18n="editDelete">🗑️ حذف</button>
+      <button id="btnEditCancel" data-i18n="editCancel">✕ إلغاء</button>
     </div>
     <div class="draw-palette hidden" id="drawPalette">
-      <button class="color-dot selected" data-color="#EF4444" style="background:#EF4444" title="أحمر"></button>
-      <button class="color-dot" data-color="#F59E0B" style="background:#F59E0B" title="أصفر"></button>
-      <button class="color-dot" data-color="#22C55E" style="background:#22C55E" title="أخضر"></button>
-      <button class="color-dot" data-color="#3B82F6" style="background:#3B82F6" title="أزرق"></button>
-      <button class="color-dot" data-color="#FFFFFF" style="background:#FFFFFF" title="أبيض"></button>
+      <button class="color-dot selected" data-color="#EF4444" style="background:#EF4444" data-i18n-title="colorRed" title="أحمر"></button>
+      <button class="color-dot" data-color="#F59E0B" style="background:#F59E0B" data-i18n-title="colorYellow" title="أصفر"></button>
+      <button class="color-dot" data-color="#22C55E" style="background:#22C55E" data-i18n-title="colorGreen" title="أخضر"></button>
+      <button class="color-dot" data-color="#3B82F6" style="background:#3B82F6" data-i18n-title="colorBlue" title="أزرق"></button>
+      <button class="color-dot" data-color="#FFFFFF" style="background:#FFFFFF" data-i18n-title="colorWhite" title="أبيض"></button>
       <span class="palette-sep"></span>
-      <button id="btnClearStrokes" title="مسح كل الرسم">🗑️</button>
+      <button id="btnClearStrokes" data-i18n-title="clearStrokesTitle" title="مسح كل الرسم">🗑️</button>
     </div>
     <div class="annotate-bar hidden" id="annotateBar">
-      <button class="sub-btn" data-sub="sketch"><span class="sub-ico">✏️</span><span class="sub-label">رسم حر</span></button>
-      <button class="sub-btn" data-sub="arrow"><span class="sub-ico">↗️</span><span class="sub-label">سهم</span></button>
-      <button class="sub-btn" data-sub="text"><span class="sub-ico">🔤</span><span class="sub-label">نص</span></button>
-      <button class="sub-btn" data-sub="revcloud"><span class="sub-ico">☁️</span><span class="sub-label">سحابة</span></button>
-      <button class="sub-btn" data-sub="recording"><span class="sub-ico">🎙️</span><span class="sub-label">تسجيل</span></button>
-      <button class="sub-btn" data-sub="image"><span class="sub-ico">🖼️</span><span class="sub-label">صورة</span></button>
+      <button class="sub-btn" data-sub="sketch"><span class="sub-ico">✏️</span><span class="sub-label" data-i18n="subSketch">رسم حر</span></button>
+      <button class="sub-btn" data-sub="arrow"><span class="sub-ico">↗️</span><span class="sub-label" data-i18n="subArrow">سهم</span></button>
+      <button class="sub-btn" data-sub="text"><span class="sub-ico">🔤</span><span class="sub-label" data-i18n="subText">نص</span></button>
+      <button class="sub-btn" data-sub="revcloud"><span class="sub-ico">☁️</span><span class="sub-label" data-i18n="subRevcloud">سحابة</span></button>
+      <button class="sub-btn" data-sub="recording"><span class="sub-ico">🎙️</span><span class="sub-label" data-i18n="subRecording">تسجيل</span></button>
+      <button class="sub-btn" data-sub="image"><span class="sub-ico">🖼️</span><span class="sub-label" data-i18n="subImage">صورة</span></button>
     </div>
     <div class="unit-picker hidden" id="unitPicker">
-      <span class="unit-title">وحدة الرسمة:</span>
-      <button class="unit-btn active" data-unit="m">متر</button>
-      <button class="unit-btn" data-unit="mm">مم</button>
-      <button class="unit-btn" data-unit="cm">سم</button>
-      <button class="unit-btn" data-unit="ft">قدم</button>
-      <button class="unit-btn" data-unit="in">بوصة</button>
+      <span class="unit-title" data-i18n="unitTitle">وحدة الرسمة:</span>
+      <button class="unit-btn active" data-unit="m" data-i18n="unitM">متر</button>
+      <button class="unit-btn" data-unit="mm" data-i18n="unitMm">مم</button>
+      <button class="unit-btn" data-unit="cm" data-i18n="unitCm">سم</button>
+      <button class="unit-btn" data-unit="ft" data-i18n="unitFt">قدم</button>
+      <button class="unit-btn" data-unit="in" data-i18n="unitIn">بوصة</button>
     </div>
     <div class="record-bar hidden" id="recordBar">
       <span class="record-dot">🔴</span><span id="recordTimer">0:00</span>
-      <button id="btnStopRecord">⏹️ إيقاف التسجيل</button>
+      <button id="btnStopRecord" data-i18n="stopRecord">⏹️ إيقاف التسجيل</button>
     </div>
     <div class="edit-bar hidden" id="recordPlayBar">
-      <button id="btnStopPlayback">⏹️ إيقاف التشغيل</button>
-      <button id="btnDeleteRecording">🗑️ حذف التسجيل</button>
+      <button id="btnStopPlayback" data-i18n="stopPlayback">⏹️ إيقاف التشغيل</button>
+      <button id="btnDeleteRecording" data-i18n="deleteRecording">🗑️ حذف التسجيل</button>
     </div>
   </main>
 
   <div class="image-viewer hidden" id="imageViewer">
     <button class="icon-btn" id="btnCloseImage">✕</button>
-    <img id="imageViewerImg" alt="صورة مرفقة بالرسمة">
-    <button class="image-del-btn" id="btnDeleteImage">🗑️ حذف الصورة</button>
+    <img id="imageViewerImg" data-i18n-alt="imageAlt" alt="صورة مرفقة بالرسمة">
+    <button class="image-del-btn" id="btnDeleteImage" data-i18n="deleteImage">🗑️ حذف الصورة</button>
   </div>
 
   <div class="layers-sheet" id="layersSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
-      <span>الطبقات</span>
+      <span data-i18n="layersTitle">الطبقات</span>
       <button class="icon-btn" id="btnCloseLayers">✕</button>
     </div>
     <div id="layersList"></div>
@@ -141,22 +141,22 @@
   <div class="search-sheet" id="searchSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
-      <span>🔍 بحث في الرسمة</span>
+      <span data-i18n="searchSheetTitle">🔍 بحث في الرسمة</span>
       <button class="icon-btn" id="btnCloseSearch">✕</button>
     </div>
     <div class="search-input-row">
       <span class="search-ico">🔍</span>
-      <input id="searchInputViewer" type="text" placeholder="اكتب نص… مثال: TB019" autocomplete="off">
-      <button class="icon-btn hidden" id="btnClearSearchViewer" title="مسح">✕</button>
+      <input id="searchInputViewer" type="text" data-i18n-ph="searchPh2" placeholder="اكتب نص… مثال: TB019" autocomplete="off">
+      <button class="icon-btn hidden" id="btnClearSearchViewer" data-i18n-title="clearSearchTitle" title="مسح">✕</button>
     </div>
-    <div class="search-count" id="searchCount">اكتب كلمة للبحث في نصوص الرسمة والطبقات</div>
+    <div class="search-count" id="searchCount" data-i18n="searchCountDefault">اكتب كلمة للبحث في نصوص الرسمة والطبقات</div>
     <div class="search-results" id="searchResults"></div>
   </div>
 
   <div class="layers-sheet" id="infoSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
-      <span>ℹ️ معلومات الملف</span>
+      <span data-i18n="infoTitle">ℹ️ معلومات الملف</span>
       <button class="icon-btn" id="btnCloseInfo">✕</button>
     </div>
     <div id="infoList"></div>
@@ -165,48 +165,61 @@
   <div class="note-sheet" id="noteSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
-      <span>💬 ملاحظة جديدة</span>
+      <span data-i18n="noteTitle">💬 ملاحظة جديدة</span>
       <button class="icon-btn" id="btnCloseNote">✕</button>
     </div>
     <div class="note-input-row">
-      <input id="noteInput" type="text" placeholder="اكتب الملاحظة… مثال: راجع الكابل هنا" autocomplete="off">
+      <input id="noteInput" type="text" data-i18n-ph="notePh" placeholder="اكتب الملاحظة… مثال: راجع الكابل هنا" autocomplete="off">
     </div>
-    <button class="big-btn" id="btnSaveNote">💾 حفظ الملاحظة</button>
+    <button class="big-btn" id="btnSaveNote" data-i18n="saveNote">💾 حفظ الملاحظة</button>
   </div>
 
   <footer class="toolbar">
-    <button class="tool-btn" id="btnAnnotate"><span class="tool-ico">💬</span><span class="tool-label">ملاحظة</span></button>
-    <button class="tool-btn" id="btnDraw"><span class="tool-ico">✏️</span><span class="tool-label">رسم</span></button>
-    <button class="tool-btn" id="btnEdit"><span class="tool-ico">🔧</span><span class="tool-label">تعديل</span></button>
-    <button class="tool-btn" id="btnLayers"><span class="tool-ico">🧱</span><span class="tool-label">الطبقات</span></button>
-    <button class="tool-btn" id="btnMeasure"><span class="tool-ico">📏</span><span class="tool-label">قياس</span></button>
-    <button class="tool-btn" id="btnDimension"><span class="tool-ico">↔️</span><span class="tool-label">بُعد</span></button>
-    <button class="tool-btn hidden" id="btnClearMeasure"><span class="tool-ico">🗑️</span><span class="tool-label">مسح القياس</span></button>
+    <button class="tool-btn" id="btnAnnotate"><span class="tool-ico">💬</span><span class="tool-label" data-i18n="toolAnnotate">ملاحظة</span></button>
+    <button class="tool-btn" id="btnDraw"><span class="tool-ico">✏️</span><span class="tool-label" data-i18n="toolDraw">رسم</span></button>
+    <button class="tool-btn" id="btnEdit"><span class="tool-ico">🔧</span><span class="tool-label" data-i18n="toolEdit">تعديل</span></button>
+    <button class="tool-btn" id="btnLayers"><span class="tool-ico">🧱</span><span class="tool-label" data-i18n="toolLayers">الطبقات</span></button>
+    <button class="tool-btn" id="btnMeasure"><span class="tool-ico">📏</span><span class="tool-label" data-i18n="toolMeasure">قياس</span></button>
+    <button class="tool-btn" id="btnDimension"><span class="tool-ico">↔️</span><span class="tool-label" data-i18n="toolDimension">بُعد</span></button>
+    <button class="tool-btn hidden" id="btnClearMeasure"><span class="tool-ico">🗑️</span><span class="tool-label" data-i18n="toolClearMeasure">مسح القياس</span></button>
   </footer>
 </section>
 
 <!-- ============ SETTINGS SCREEN ============ -->
 <section id="screenSettings" class="screen hidden">
   <header class="settings-header">
-    <button class="icon-btn dark" id="btnBackSettings" title="رجوع">→</button>
-    <div class="settings-title">الإعدادات</div>
+    <button class="icon-btn dark" id="btnBackSettings" data-i18n-title="backTitle" title="رجوع">→</button>
+    <div class="settings-title" data-i18n="settingsTitle">الإعدادات</div>
   </header>
 
   <main class="settings-list">
-    <div class="settings-group">العرض</div>
+    <div class="settings-group" data-i18n="groupLanguage">اللغة</div>
     <div class="setting-row">
-      <div class="setting-label">لون الخلفية</div>
+      <div class="setting-text">
+        <div class="setting-label" data-i18n="langLabel">لغة التطبيق</div>
+        <div class="setting-sub" data-i18n="langSub">العربية أو English أو Français — بتتطبق على طول من غير ما تقفل التطبيق</div>
+      </div>
+      <div class="lang-choices" id="langChoices">
+        <button class="lang-choice selected" data-lang="ar">العربية</button>
+        <button class="lang-choice" data-lang="en">English</button>
+        <button class="lang-choice" data-lang="fr">Français</button>
+      </div>
+    </div>
+
+    <div class="settings-group" data-i18n="groupDisplay">العرض</div>
+    <div class="setting-row">
+      <div class="setting-label" data-i18n="bgLabel">لون الخلفية</div>
       <div class="bg-choices" id="bgChoices">
-        <button class="bg-choice black selected" data-bg="black" title="أسود"></button>
-        <button class="bg-choice white" data-bg="white" title="أبيض"></button>
-        <button class="bg-choice beige" data-bg="beige" title="بيج"></button>
+        <button class="bg-choice black selected" data-bg="black" data-i18n-title="bgBlack" title="أسود"></button>
+        <button class="bg-choice white" data-bg="white" data-i18n-title="bgWhite" title="أبيض"></button>
+        <button class="bg-choice beige" data-bg="beige" data-i18n-title="bgBeige" title="بيج"></button>
       </div>
     </div>
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">سماكة الخطوط</div>
-        <div class="setting-sub">خطوط أوضح وأسمك في العرض</div>
+        <div class="setting-label" data-i18n="lineweightLabel">سماكة الخطوط</div>
+        <div class="setting-sub" data-i18n="lineweightSub">خطوط أوضح وأسمك في العرض</div>
       </div>
       <label class="switch">
         <input type="checkbox" id="optLineweight">
@@ -216,8 +229,8 @@
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">عرض سريع للملفات الكبيرة</div>
-        <div class="setting-sub">يرسم بس الجزء الظاهر على الشاشة</div>
+        <div class="setting-label" data-i18n="fastRenderLabel">عرض سريع للملفات الكبيرة</div>
+        <div class="setting-sub" data-i18n="fastRenderSub">يرسم بس الجزء الظاهر على الشاشة</div>
       </div>
       <label class="switch">
         <input type="checkbox" id="optFastRender" checked>
@@ -227,8 +240,8 @@
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">ملاءمة للرسم كامل</div>
-        <div class="setting-sub">يشمل النقاط البعيدة عن الرسمة — الرسمة هتبان أصغر</div>
+        <div class="setting-label" data-i18n="fitAllLabel">ملاءمة للرسم كامل</div>
+        <div class="setting-sub" data-i18n="fitAllSub">يشمل النقاط البعيدة عن الرسمة — الرسمة هتبان أصغر</div>
       </div>
       <label class="switch">
         <input type="checkbox" id="optFitAll">
@@ -238,8 +251,8 @@
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">إظهار الخطوط الطويلة</div>
-        <div class="setting-sub">خطوط الفايبر والطرق الطويلة — شغّلها لما تمشي ورا خط لحد الكابينة</div>
+        <div class="setting-label" data-i18n="giantLoopsLabel">إظهار الخطوط الطويلة</div>
+        <div class="setting-sub" data-i18n="giantLoopsSub">خطوط الفايبر والطرق الطويلة — شغّلها لما تمشي ورا خط لحد الكابينة</div>
       </div>
       <label class="switch">
         <input type="checkbox" id="optShowGiantLoops">
@@ -247,53 +260,53 @@
       </label>
     </div>
 
-    <div class="settings-group">التطبيق</div>
+    <div class="settings-group" data-i18n="groupApp">التطبيق</div>
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label" id="versionLabel">الإصدار الحالي: 1.4.0</div>
-        <div class="setting-sub">التطبيق بيتحقق من التحديثات لوحده، أو دوس هنا</div>
+        <div class="setting-sub" data-i18n="checkUpdateSub">التطبيق بيتحقق من التحديثات لوحده، أو دوس هنا</div>
       </div>
-      <button class="check-btn" id="btnCheckUpdate">تحقق 🔄</button>
+      <button class="check-btn" id="btnCheckUpdate" data-i18n="checkBtn">تحقق 🔄</button>
     </div>
 
-    <div class="settings-group">حول التطبيق</div>
+    <div class="settings-group" data-i18n="groupAbout">حول التطبيق</div>
     <div class="about-logo-wrap">
       <img class="about-logo" src="assets/app-icon.png" alt="SC Fast View">
     </div>
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label">SC Fast View</div>
-        <div class="setting-sub">عارض DWG و DXF سريع، من غير إعلانات. ملفات DWG بتتفتح مباشرة على موبايلك من غير إنترنت.</div>
+        <div class="setting-sub" data-i18n="aboutDesc">عارض DWG و DXF سريع، من غير إعلانات. ملفات DWG بتتفتح مباشرة على موبايلك من غير إنترنت.</div>
       </div>
     </div>
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">المطوّر</div>
+        <div class="setting-label" data-i18n="developerLabel">المطوّر</div>
         <div class="setting-sub">Mostafa Mahmoud</div>
       </div>
     </div>
 
     <div class="setting-row">
       <div class="setting-text">
-        <div class="setting-label">التواصل</div>
+        <div class="setting-label" data-i18n="contactLabel">التواصل</div>
         <div class="setting-sub"><a class="about-mail" dir="ltr" href="mailto:SC.downloder@gmail.com">SC.downloder@gmail.com</a></div>
       </div>
     </div>
   </main>
 
   <footer class="bottom-nav">
-    <button class="nav-btn" data-nav="home">🏠<span>الرئيسية</span></button>
-    <button class="nav-btn" data-nav="viewer">📐<span>الرسومات</span></button>
-    <button class="nav-btn active" data-nav="settings">⚙️<span>الإعدادات</span></button>
+    <button class="nav-btn" data-nav="home">🏠<span data-i18n="navHome">الرئيسية</span></button>
+    <button class="nav-btn" data-nav="viewer">📐<span data-i18n="navDrawings">الرسومات</span></button>
+    <button class="nav-btn active" data-nav="settings">⚙️<span data-i18n="navSettings">الإعدادات</span></button>
   </footer>
 </section>
 
 <!-- إشعار تحديث صغير (بدل البانر الكبير) -->
 <div class="update-snackbar hidden" id="updateBanner">
-  <span id="updateText">يوجد تحديث جديد</span>
-  <button class="update-btn" id="btnUpdate">تحديث ⬇️</button>
-  <button class="update-dismiss" id="btnDismissUpdate" title="إغلاق">✕</button>
+  <span id="updateText" data-i18n="updateTextDefault">يوجد تحديث جديد</span>
+  <button class="update-btn" id="btnUpdate" data-i18n="updateBtn">تحديث ⬇️</button>
+  <button class="update-dismiss" id="btnDismissUpdate" data-i18n-title="updateDismissTitle" title="إغلاق">✕</button>
 </div>
 
 <input type="file" id="fileInput" accept=".dxf,.dwg" hidden>
@@ -302,12 +315,13 @@
 <div class="loading-overlay hidden" id="loadingOverlay">
   <div class="loading-card">
     <div class="loading-spinner"></div>
-    <div class="loading-title" id="loadingTitle">جارٍ فتح الملف…</div>
+    <div class="loading-title" id="loadingTitle" data-i18n="loadingTitleDefault">جارٍ فتح الملف…</div>
     <div class="loading-sub" id="loadingSub"></div>
   </div>
 </div>
 <script src="dxf.js"></script>
 <script src="dwg.js"></script>
+<script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

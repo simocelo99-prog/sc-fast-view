@@ -17,7 +17,7 @@
   var dpr = Math.max(1, window.devicePixelRatio || 1);
 
   // ---------- settings (persisted) ----------
-  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false };
+  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar' };
   try {
     var saved = JSON.parse(localStorage.getItem('scfv-settings') || '{}');
     if (saved.bg) settings.bg = saved.bg;
@@ -31,9 +31,101 @@
     if (typeof saved.fitAll === 'boolean') settings.fitAll = saved.fitAll;
     if (typeof saved.showGiantLoops === 'boolean') settings.showGiantLoops = saved.showGiantLoops;
     if (saved.measureUnit) settings.measureUnit = saved.measureUnit;
+    if (saved.lang === 'ar' || saved.lang === 'en' || saved.lang === 'fr') settings.lang = saved.lang;
   } catch (e) { /* ignore */ }
   function saveSettings() {
     try { localStorage.setItem('scfv-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- localization (v1.8.1) ----------
+  // Strings live in www/i18n.js (window.SCFV_STRINGS: ar/en/fr). t() falls
+  // back to Arabic, then to the key itself, so a missing dictionary can
+  // never blank the UI. The harness loads i18n.js before app.js; if it
+  // ever runs without it, t() still returns Arabic-safe fallbacks via key.
+  function t(key, vars) {
+    var strings = (typeof window !== 'undefined' && window.SCFV_STRINGS) || null;
+    var lang = settings.lang || 'ar';
+    var s = strings && strings[lang] && strings[lang][key];
+    if (s === undefined && strings && strings.ar) s = strings.ar[key];
+    if (s === undefined) s = key;
+    if (vars) {
+      Object.keys(vars).forEach(function (k) {
+        s = String(s).split('{' + k + '}').join(vars[k]);
+      });
+    }
+    return s;
+  }
+  // Apply the current language to every static label (data-i18n /
+  // data-i18n-ph / data-i18n-title / data-i18n-aria / data-i18n-alt /
+  // data-i18n-html), flip document direction, then refresh the dynamic
+  // labels (library, layers, info sheet, search, file name, measure hint).
+  // No restart needed: switching language re-renders everything in place.
+  function applyLanguage() {
+    var lang = settings.lang || 'ar';
+    var dir = lang === 'ar' ? 'rtl' : 'ltr';
+    if (typeof document === 'undefined') return;
+    if (document.documentElement) {
+      document.documentElement.lang = lang;
+      document.documentElement.dir = dir;
+      document.title = t('docTitle');
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-i18n]').forEach(function (el) {
+        el.textContent = t(el.getAttribute('data-i18n'));
+      });
+      document.querySelectorAll('[data-i18n-ph]').forEach(function (el) {
+        el.placeholder = t(el.getAttribute('data-i18n-ph'));
+      });
+      document.querySelectorAll('[data-i18n-title]').forEach(function (el) {
+        el.title = t(el.getAttribute('data-i18n-title'));
+      });
+      document.querySelectorAll('[data-i18n-aria]').forEach(function (el) {
+        el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria')));
+      });
+      document.querySelectorAll('[data-i18n-alt]').forEach(function (el) {
+        el.alt = t(el.getAttribute('data-i18n-alt'));
+      });
+      document.querySelectorAll('[data-i18n-html]').forEach(function (el) {
+        el.innerHTML = t(el.getAttribute('data-i18n-html'));
+      });
+      document.querySelectorAll('#langChoices .lang-choice').forEach(function (b) {
+        b.classList.toggle('selected', b.getAttribute('data-lang') === lang);
+      });
+    }
+    refreshDynamicLabels();
+  }
+  function refreshDynamicLabels() {
+    // version row in Settings
+    var vl = (typeof document !== 'undefined') ? document.getElementById('versionLabel') : null;
+    if (vl) vl.textContent = t('currentVersion', { v: APP_VERSION.version });
+    // open file's name + element count in the viewer top bar
+    if (state.doc) updateFileNameEl();
+    // library empty states are built by renderLibrary
+    if (typeof renderLibrary === 'function') renderLibrary();
+    if (state.doc && typeof buildLayersPanel === 'function') buildLayersPanel();
+    if (state.doc && infoSheetEl && infoSheetEl.classList.contains('open')) buildInfoSheet();
+    if (searchSheetEl && searchSheetEl.classList.contains('open')) runSearch(searchInputViewerEl.value);
+    // measure / dimension / annotate hint line
+    if (state.tool === 'measure' && !state.measurePts.length) measureLabel.textContent = t('tapFirstPoint');
+    else if (state.tool === 'measure' && state.measurePts.length >= 2) measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
+    else if (state.tool === 'dimension' && state.dimPending) measureLabel.textContent = t('tapSecondDim');
+    else if (state.tool === 'annotate') measureLabel.textContent = t('hint' + state.annotateSub.charAt(0).toUpperCase() + state.annotateSub.slice(1));
+    // update banner, if a newer release is pending
+    if (pendingUpdateUrl && pendingUpdateTag) {
+      var ut = document.getElementById('updateText');
+      if (ut) ut.textContent = t('updateAvailable', { tag: pendingUpdateTag });
+    }
+  }
+  function setLanguage(lang) {
+    if (lang !== 'ar' && lang !== 'en' && lang !== 'fr') return;
+    settings.lang = lang;
+    saveSettings();
+    applyLanguage();
+    render();
+  }
+  function updateFileNameEl() {
+    if (!state.doc) { fileNameEl.textContent = t('noFileOpen'); return; }
+    fileNameEl.textContent = state.fileName + ' — ' + state.doc.entities.length + ' ' + t('elements');
   }
 
   var state = {
@@ -136,7 +228,7 @@
     b.addEventListener('click', function () {
       var target = b.getAttribute('data-nav');
       if (target === 'viewer' && !state.doc) {
-        showHomeToast('افتح ملف من الرئيسية الأول، أو جرّب الرسمة التجريبية');
+        showHomeToast(t('openFileFirst'));
         return;
       }
       showScreen(target);
@@ -172,9 +264,9 @@
   // time to parse (the engine converts every object), so the user must see
   // that the app is working — not a home screen with a small toast.
   function showLoading(name, size) {
-    document.getElementById('loadingTitle').textContent = 'جارٍ فتح ' + (name || 'الملف') + '…';
+    document.getElementById('loadingTitle').textContent = t('loadingOpen', { name: name || t('fileWord') });
     var sub = size ? fmtSize(size) : '';
-    if (size && size > 10 * 1048576) sub += ' — ملف كبير، ممكن ياخد شوية وقت، استنى شوية';
+    if (size && size > 10 * 1048576) sub += t('loadingBig');
     document.getElementById('loadingSub').textContent = sub;
     document.getElementById('loadingOverlay').classList.remove('hidden');
   }
@@ -974,7 +1066,7 @@
   // for display (the user asked for distances in meters).
   var UNIT_TO_M = { m: 1, mm: 0.001, cm: 0.01, ft: 0.3048, in: 0.0254 };
   function toMeters(d) { return d * (UNIT_TO_M[settings.measureUnit] || 1); }
-  function fmtDist(d) { return fmtNum(toMeters(d)) + ' م'; }
+  function fmtDist(d) { return fmtNum(toMeters(d)) + ' ' + t('unit_m'); }
   function fmtSize(bytes) {
     if (bytes >= 1048576) return (Math.round(bytes / 1048576 * 100) / 100) + 'MB';
     if (bytes >= 1024) return Math.round(bytes / 1024) + 'KB';
@@ -992,7 +1084,7 @@
   function loadDoc(doc, name, opts) {
     opts = opts || {};
     state.doc = doc;
-    state.fileName = name || 'رسم بدون اسم';
+    state.fileName = name || t('untitled');
     state.fileSize = opts.size || 0;
     // Cache every entity's bounds once (cheap math, one pass) so per-frame
     // culling and the sub-pixel skip are O(1) instead of re-scanning points.
@@ -1048,7 +1140,7 @@
     closeImageViewer();
     document.getElementById('drawPalette').classList.add('hidden');
     document.getElementById('annotateBar').classList.add('hidden');
-    fileNameEl.textContent = state.fileName + ' — ' + doc.entities.length + ' عنصر';
+    updateFileNameEl();
     buildLayersPanel();
     searchIndex = null; // built lazily on the first search, not at open time
     closeSearchSheet();
@@ -1064,7 +1156,7 @@
         setTimeout(function () { saveToLibrary(name, opts.saveData, opts.size || 0, opts.isDwg); }, 1500);
       }
     });
-    showInfo('اتفتح ' + state.fileName + ' ✓');
+    showInfo(t('openedOk', { name: state.fileName }));
   }
 
   function loadDXF(text, name, opts) {
@@ -1073,7 +1165,7 @@
       var doc = DXF.parse(text);
       loadDoc(doc, name, { save: opts.save, size: opts.size || text.length, saveData: text, isDwg: false });
     } catch (err) {
-      showHomeToast('الملف ده مش DXF صحيح — جرّب ملف تاني');
+      showHomeToast(t('notDxf'));
     }
   }
 
@@ -1086,11 +1178,11 @@
         DWG.open(arrayBuffer).then(function (doc) {
           loadDoc(doc, name, { save: opts.save, size: opts.size || arrayBuffer.byteLength, saveData: arrayBuffer, isDwg: true });
           if (doc.dwgStats && doc.dwgStats.skipped && Object.keys(doc.dwgStats.skipped).length) {
-            showInfo('اتفتح ' + name + ' ✓ — بعض العناصر (أبعاد، تظليل…) مش مدعومة ومتعرضتش');
+            showInfo(t('openedPartial', { name: name }));
           }
         }).catch(function (err) {
           hideLoading();
-          showHomeToast('مش قادر أفتح ملف DWG ده — ' + (err && err.message ? err.message : 'ملف تالف أو نسخة غير مدعومة'));
+          showHomeToast(t('dwgOpenFail', { err: (err && err.message ? err.message : t('dwgCorrupt')) }));
         });
       }, 30);
     });
@@ -1160,8 +1252,8 @@
   function loadDemo() {
     fetch('demo.dxf')
       .then(function (res) { return res.text(); })
-      .then(function (txt) { loadDXF(txt, 'رسمة تجريبية — شقة', { size: txt.length }); })
-      .catch(function () { showHomeToast('مش قادر أفتح الرسمة التجريبية'); });
+      .then(function (txt) { loadDXF(txt, t('demoName'), { size: txt.length }); })
+      .catch(function () { showHomeToast(t('demoFail')); });
   }
 
   // ---------- library (IndexedDB) ----------
@@ -1234,7 +1326,7 @@
         var rec = {
           name: name, size: size || 0,
           time: Date.now(), thumb: makeThumbnail(),
-          favorite: !!prev.favorite, isDemo: name.indexOf('تجريبية') !== -1,
+          favorite: !!prev.favorite, isDemo: name.indexOf('تجريبية') !== -1 || name.indexOf('Demo') === 0 || name.indexOf('Démonstration') === 0,
           isDwg: !!isDwg
         };
         if (isDwg) rec.data = data; else rec.text = data;
@@ -1312,14 +1404,14 @@
     if (state.tab === 'favorites' && !rows.length) {
       var emptyFav = document.createElement('div');
       emptyFav.className = 'empty-card';
-      emptyFav.innerHTML = '<p class="empty-sub">مفيش ملفات مفضلة لسه — دوس على النجمة ⭐ جنب أي ملف</p>';
+      emptyFav.innerHTML = '<p class="empty-sub">' + escapeHtml(t('noFavorites')) + '</p>';
       fileListEl.appendChild(emptyFav);
       return;
     }
     if (!rows.length && hasFilter) {
       var emptySearch = document.createElement('div');
       emptySearch.className = 'search-empty';
-      emptySearch.innerHTML = 'مفيش نتائج مطابقة لـ <b>«' + escapeHtml(state.search || '') + '»</b><br>جرّب اسم تاني أو غيّر الفلتر';
+      emptySearch.innerHTML = t('noResultsFor', { q: escapeHtml(state.search || '') });
       fileListEl.appendChild(emptySearch);
       return;
     }
@@ -1343,11 +1435,11 @@
           return;
         }
         if (rec.isDwg) {
-          if (!rec.data) { showHomeToast('الملف ده مش متخزن — افتحه تاني من موبايلك'); return; }
+          if (!rec.data) { showHomeToast(t('notStored')); return; }
           loadDWG(rec.data, rec.name, { save: false });
           return;
         }
-        if (!rec.text) { showHomeToast('الملف ده مش متخزن — افتحه تاني من موبايلك'); return; }
+        if (!rec.text) { showHomeToast(t('notStored')); return; }
         loadDXF(rec.text, rec.name, { save: false });
       });
       fileListEl.appendChild(card);
@@ -1395,21 +1487,21 @@
 
   // ---------- layers panel ----------
   // Layer names from PDF-converted files are Chinese (the converter names
-  // them PDF_文字 / PDF_几何图形 / PDF_实体填充). Show them in Arabic
-  // instead — the internal name stays untouched, so toggling and search
-  // keep working exactly as before.
+  // them PDF_文字 / PDF_几何图形 / PDF_实体填充). Show them in the current
+  // language instead — the internal name stays untouched, so toggling and
+  // search keep working exactly as before.
   var LAYER_CN_WORDS = [
-    ['PDF_几何图形', 'رسوم PDF'],
-    ['PDF_文字', 'نصوص PDF'],
-    ['PDF_实体填充', 'تعبئة PDF'],
-    ['几何图形', 'رسوم'],
-    ['文字', 'نصوص'],
-    ['实体填充', 'تعبئة']
+    ['PDF_几何图形', 'layerPdfGeom'],
+    ['PDF_文字', 'layerPdfText'],
+    ['PDF_实体填充', 'layerPdfFill'],
+    ['几何图形', 'layerGeom'],
+    ['文字', 'layerText'],
+    ['实体填充', 'layerFill']
   ];
   function displayLayerName(name) {
     var out = String(name || '');
     LAYER_CN_WORDS.forEach(function (pair) {
-      out = out.split(pair[0]).join(pair[1]);
+      out = out.split(pair[0]).join(t(pair[1]));
     });
     return out;
   }
@@ -1449,39 +1541,39 @@
     if (!infoListEl || !state.doc) return;
     var doc = state.doc;
     var html = '';
-    html += infoRow('الملف', state.fileName || '');
-    html += infoRow('الحجم', state.fileSize ? fmtSize(state.fileSize) : '—');
-    html += infoRow('عناصر معروضة', (doc.entities || []).length);
+    html += infoRow(t('infoFile'), state.fileName || '');
+    html += infoRow(t('infoSize'), state.fileSize ? fmtSize(state.fileSize) : '—');
+    html += infoRow(t('infoShown'), (doc.entities || []).length);
     if (doc.dwgStats) {
-      html += infoRow('إجمالي عناصر الملف', doc.dwgStats.total);
+      html += infoRow(t('infoTotal'), doc.dwgStats.total);
       var sk = doc.dwgStats.skipped || {};
       var keys = Object.keys(sk).sort(function (a, b) { return sk[b] - sk[a]; });
       if (keys.length) {
-        html += infoRow('عناصر متخطية (مش مدعومة)', keys.slice(0, 8).map(function (k) {
+        html += infoRow(t('infoSkipped'), keys.slice(0, 8).map(function (k) {
           return k + ': ' + sk[k];
-        }).join('، '));
+        }).join(t('listSep')));
       } else {
-        html += infoRow('عناصر متخطية (مش مدعومة)', 'مفيش — كل حاجة اتعرضت');
+        html += infoRow(t('infoSkipped'), t('infoSkippedNone'));
       }
     }
     var b = doc.bounds;
     if (b && isFinite(b.minX)) {
-      html += infoRow('أبعاد الرسمة', fmtNum(b.maxX - b.minX) + ' × ' + fmtNum(b.maxY - b.minY));
+      html += infoRow(t('infoDims'), fmtNum(b.maxX - b.minX) + ' × ' + fmtNum(b.maxY - b.minY));
     }
-    html += infoRow('العرض المحفوظ في الملف', doc.savedView ? 'موجود (ارتفاع ' + fmtNum(doc.savedView.height) + ')' : 'مفيش');
-    html += infoRow('الملاءمة المستخدمة', state.fitKind === 'site' ? 'منطقة المخطط' : state.fitKind === 'full' ? 'حدود الرسمة كلها' : 'أغلب الرسمة');
+    html += infoRow(t('infoSavedView'), doc.savedView ? t('infoSavedViewYes', { h: fmtNum(doc.savedView.height) }) : t('infoSavedViewNo'));
+    html += infoRow(t('infoFit'), state.fitKind === 'site' ? t('fitSite') : state.fitKind === 'full' ? t('fitFull') : t('fitPct'));
     if (state.fitBox && isFinite(state.fitBox.minX)) {
-      html += infoRow('منطقة العرض', fmtNum(state.fitBox.maxX - state.fitBox.minX) + ' × ' + fmtNum(state.fitBox.maxY - state.fitBox.minY));
+      html += infoRow(t('infoFitBox'), fmtNum(state.fitBox.maxX - state.fitBox.minX) + ' × ' + fmtNum(state.fitBox.maxY - state.fitBox.minY));
     }
     if (state.fitOutside != null) {
-      html += infoRow('عناصر خارج منطقة العرض', state.fitOutside);
+      html += infoRow(t('infoOutside'), state.fitOutside);
     }
     // live view scale — the number that decides whether anything is
     // visible at all (a NaN or 0 scale blanks the screen even though
     // the file loads fine). Shown raw on purpose: if the fit is broken,
     // this row says so.
-    html += infoRow('مقياس العرض', isFinite(state.scale) ? state.scale.toExponential(2) : String(state.scale));
-    html += infoRow('عدد الطبقات', (doc.layers || []).length);
+    html += infoRow(t('infoScale'), isFinite(state.scale) ? state.scale.toExponential(2) : String(state.scale));
+    html += infoRow(t('infoLayers'), (doc.layers || []).length);
     infoListEl.innerHTML = html;
   }
   function showFileInfo() {
@@ -1568,7 +1660,7 @@
     document.getElementById('btnSearch').classList.remove('active');
   }
   function openSearchSheet() {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تبحث فيه'); return; }
+    if (!state.doc) { showInfo(t('searchOpenFirst')); return; }
     layersSheet.classList.remove('open');
     searchSheetEl.classList.add('open');
     document.getElementById('btnSearch').classList.add('active');
@@ -1580,9 +1672,9 @@
     searchResultsEl.innerHTML = '';
     document.getElementById('btnClearSearchViewer').classList.toggle('hidden', !searchInputViewerEl.value);
     ensureSearchIndex();
-    if (!searchIndex) { searchCountEl.textContent = 'مفيش رسمة مفتوحة'; return; }
+    if (!searchIndex) { searchCountEl.textContent = t('searchNoDrawing'); return; }
     if (!q) {
-      searchCountEl.textContent = searchIndex.texts.length + ' نص في الرسمة — اكتب كلمة للبحث';
+      searchCountEl.textContent = t('searchTextsCount', { n: searchIndex.texts.length });
       return;
     }
     var textHits = [];
@@ -1597,11 +1689,11 @@
           displayLayerName(L.name).toLowerCase().indexOf(q) !== -1)) layerHits.push(L);
     }
     var total = textHits.length + layerHits.length;
-    searchCountEl.textContent = total ? ('لقيت ' + total + ' نتيجة') : 'مفيش نتائج مطابقة';
+    searchCountEl.textContent = total ? t('searchFound', { n: total }) : t('searchNoMatch');
     if (!total) {
       var hint = document.createElement('div');
       hint.className = 'search-hint';
-      hint.textContent = 'جرّب كلمة تانية — مثال: TB019';
+      hint.textContent = t('searchHint');
       searchResultsEl.appendChild(hint);
       return;
     }
@@ -1615,7 +1707,7 @@
     layerHits.forEach(function (L) {
       var row = document.createElement('button');
       row.className = 'search-result';
-      row.innerHTML = '<span class="res-ico">🧱</span><span class="res-text">' + escapeHtml(displayLayerName(L.name)) + '</span><span class="res-sub">طبقة • ' + L.count + ' عنصر</span>';
+      row.innerHTML = '<span class="res-ico">🧱</span><span class="res-text">' + escapeHtml(displayLayerName(L.name)) + '</span><span class="res-sub">' + escapeHtml(t('layerWord', { n: L.count })) + '</span>';
       row.addEventListener('click', function () { fitToBox(L.box); });
       searchResultsEl.appendChild(row);
     });
@@ -1694,11 +1786,11 @@
   }
 
   function describeEntity(g) {
-    var label = { line: 'خط', polyline: 'خط متعدد', circle: 'دائرة', text: 'نص', point: 'نقطة', group: 'مجموعة' }[g.type] || g.type;
-    var s = label + ' — طبقة ' + g.layer;
+    var label = { line: t('entLine'), polyline: t('entPolyline'), circle: t('entCircle'), text: t('entText'), point: t('entPoint'), group: t('entGroup') }[g.type] || g.type;
+    var s = label + t('entLayer', { layer: g.layer });
     var L = entityLength(g);
-    if (L !== null) s += ' — الطول ' + fmtNum(L);
-    if (g.type === 'circle') s += ' — نصف القطر ' + fmtNum(g.r);
+    if (L !== null) s += t('entLength', { v: fmtNum(L) });
+    if (g.type === 'circle') s += t('entRadius', { v: fmtNum(g.r) });
     if (g.type === 'text') s += ' — "' + g.str + '"';
     return s;
   }
@@ -1714,8 +1806,8 @@
         state.measureTotal += Math.hypot(b[0] - a[0], b[1] - a[1]);
       }
       measureLabel.textContent = state.measurePts.length < 2
-        ? 'دوس على نقطة تانية'
-        : 'المسافة: ' + fmtDist(state.measureTotal) + ' — دوس تاني عشان تكمّل';
+        ? t('tapSecondPoint')
+        : t('distContinue', { d: fmtDist(state.measureTotal) });
       render();
       return;
     }
@@ -1723,14 +1815,14 @@
     if (state.tool === 'dimension') {
       if (!state.dimPending) {
         state.dimPending = [wx, wy];
-        measureLabel.textContent = 'دوس على النقطة التانية للبُعد';
+        measureLabel.textContent = t('tapSecondDim');
       } else {
         var p1 = state.dimPending, p2 = [wx, wy];
         var dim = { a: p1, b: p2, dist: Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) };
         state.dimensions.push(dim);
         pushUndo({ type: 'add-dimension', item: dim });
         state.dimPending = null;
-        measureLabel.textContent = 'البُعد: ' + fmtDist(dim.dist);
+        measureLabel.textContent = t('dimIs', { d: fmtDist(dim.dist) });
         saveMarkups();
       }
       render();
@@ -1764,7 +1856,7 @@
           if (pinHit(an.x, an.y)) {
             state.annotations.splice(i, 1);
             pushUndo({ type: 'delete-annotation', item: an, index: i });
-            showHomeToast('تم حذف الملاحظة: ' + an.text);
+            showHomeToast(t('noteDeleted', { text: an.text }));
             saveMarkups();
             render();
             return;
@@ -2033,20 +2125,20 @@
     render();
   });
   document.getElementById('btnLayers').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تشوف الطبقات'); return; }
+    if (!state.doc) { showInfo(t('openFirstLayers')); return; }
     layersSheet.classList.toggle('open');
   });
   document.getElementById('btnCloseLayers').addEventListener('click', function () {
     layersSheet.classList.remove('open');
   });
   document.getElementById('btnMeasure').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تقيس'); return; }
+    if (!state.doc) { showInfo(t('openFirstMeasure')); return; }
     setTool('measure');
   });
   document.getElementById('btnClearMeasure').addEventListener('click', function () {
     state.measurePts = [];
     state.measureTotal = 0;
-    measureLabel.textContent = 'دوس على أول نقطة';
+    measureLabel.textContent = t('tapFirstPoint');
     render();
   });
 
@@ -2151,7 +2243,7 @@
   document.getElementById('btnEditMove').addEventListener('click', function () {
     state.editMoveArmed = !state.editMoveArmed;
     updateEditBar();
-    showHomeToast(state.editMoveArmed ? 'اسحب العنصر لنقله' : 'تم إلغاء النقل');
+    showHomeToast(state.editMoveArmed ? t('dragToMove') : t('moveCancelled'));
   });
   document.getElementById('btnEditDelete').addEventListener('click', function () {
     if (!state.selected) return;
@@ -2160,7 +2252,7 @@
     pushUndo({ type: 'delete-entity', g: g });
     state.selected = null;
     hideEditBar();
-    showHomeToast('تم حذف العنصر');
+    showHomeToast(t('entityDeleted'));
     render();
   });
   document.getElementById('btnEditCancel').addEventListener('click', function () {
@@ -2176,7 +2268,7 @@
   document.getElementById('btnCloseNote').addEventListener('click', closeNoteSheet);
   document.getElementById('btnSaveNote').addEventListener('click', function () {
     var text = document.getElementById('noteInput').value.trim();
-    if (!text) { showHomeToast('اكتب الملاحظة الأول'); return; }
+    if (!text) { showHomeToast(t('writeNoteFirst')); return; }
     if (!state.pendingNote) { closeNoteSheet(); return; }
     var ann = { x: state.pendingNote.x, y: state.pendingNote.y, text: text };
     state.annotations.push(ann);
@@ -2237,7 +2329,7 @@
       return callRecorder('requestPermission').then(function (r2) { return !!(r2 && r2.granted); });
     }).then(function (granted) {
       if (!granted) {
-        showHomeToast('التسجيل محتاج إذن الميكروفون');
+        showHomeToast(t('micPermission'));
         state.pendingAudioPoint = { x: wx, y: wy };
         document.getElementById('audioInput').click();
         return;
@@ -2265,14 +2357,14 @@
 
   function startWebRecording(wx, wy) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showHomeToast('التسجيل الصوتي مش متاح على الجهاز ده');
+      showHomeToast(t('audioUnavailable'));
       return;
     }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       var mr;
       try { mr = new MediaRecorder(stream); } catch (e) {
         stream.getTracks().forEach(function (t) { t.stop(); });
-        showHomeToast('التسجيل الصوتي مش متاح على الجهاز ده');
+        showHomeToast(t('audioUnavailable'));
         return;
       }
       var rec = { recorder: mr, point: [wx, wy], startTime: Date.now(), secs: 0, timer: null };
@@ -2298,8 +2390,8 @@
       // Show the real error so the next report names it, then fall back to
       // attaching an existing recording (e.g. from the phone's voice
       // recorder) at the same point.
-      var name = (err && err.name) ? err.name : 'خطأ';
-      showHomeToast('الميكروفون مش شغال (' + name + ') — اختار تسجيل جاهز من موبايلك');
+      var name = (err && err.name) ? err.name : t('errorWord');
+      showHomeToast(t('micFailed', { err: name }));
       state.pendingAudioPoint = { x: wx, y: wy };
       document.getElementById('audioInput').click();
     });
@@ -2326,7 +2418,7 @@
       pushUndo({ type: 'add-recording', item: item });
       saveMarkups();
       state.pendingAudioPoint = null;
-      showHomeToast('تم إرفاق التسجيل الصوتي');
+      showHomeToast(t('audioAttached'));
       render();
     };
     reader.readAsDataURL(f);
@@ -2350,7 +2442,7 @@
         saveMarkups();
         render();
       }).catch(function () {
-        showHomeToast('التسجيل كان قصير أوي — جرّب تاني');
+        showHomeToast(t('recTooShort'));
       });
       return;
     }
@@ -2363,7 +2455,7 @@
     stopPlayback();
     var audio = new Audio(item.audio);
     audio.onended = function () { stopPlayback(); };
-    audio.play().catch(function () { showHomeToast('مش قادر أشغّل التسجيل'); });
+    audio.play().catch(function () { showHomeToast(t('cantPlayRec')); });
     state.playingRecording = { item: item, audio: audio };
     recordPlayBarEl.classList.remove('hidden');
   }
@@ -2384,7 +2476,7 @@
       state.recordings.splice(idx, 1);
       pushUndo({ type: 'delete-recording', item: item, index: idx });
       saveMarkups();
-      showHomeToast('تم حذف التسجيل');
+      showHomeToast(t('recDeleted'));
       render();
     }
   });
@@ -2442,7 +2534,7 @@
       state.images.splice(idx, 1);
       pushUndo({ type: 'delete-image', item: item, index: idx });
       saveMarkups();
-      showHomeToast('تم حذف الصورة');
+      showHomeToast(t('imageDeleted'));
       render();
     }
   });
@@ -2455,9 +2547,9 @@
       b.classList.toggle('active', b.getAttribute('data-unit') === u);
     });
     if (state.measurePts.length >= 2) {
-      measureLabel.textContent = 'المسافة: ' + fmtDist(state.measureTotal) + ' — دوس تاني عشان تكمّل';
+      measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
     } else if (state.dimensions.length > 0) {
-      measureLabel.textContent = 'البُعد: ' + fmtDist(state.dimensions[state.dimensions.length - 1].dist);
+      measureLabel.textContent = t('dimIs', { d: fmtDist(state.dimensions[state.dimensions.length - 1].dist) });
     }
     render();
   }
@@ -2469,8 +2561,10 @@
     b.classList.toggle('active', b.getAttribute('data-unit') === settings.measureUnit);
   });
 
-  function setTool(t) {
-    if (t === state.tool) t = null;
+  // NOTE: the parameter is named `tool`, not `t` — `t()` is the translate
+  // function, and a parameter named `t` would shadow it.
+  function setTool(tool) {
+    if (tool === state.tool) tool = null;
     // clear the previous tool's transient state
     state.measureMode = false;
     state.measurePts = [];
@@ -2485,26 +2579,26 @@
     if (state.tool === 'edit') { state.selected = null; hideEditBar(); }
     closeNoteSheet();
     if (state.recording) stopRecording();
-    state.tool = t;
-    if (t === 'measure') {
+    state.tool = tool;
+    if (tool === 'measure') {
       state.measureMode = true;
-      measureLabel.textContent = 'دوس على أول نقطة';
+      measureLabel.textContent = t('tapFirstPoint');
     }
-    if (t === 'annotate') {
+    if (tool === 'annotate') {
       document.getElementById('annotateBar').classList.remove('hidden');
       setAnnotateSub(state.annotateSub || 'text');
     } else {
       document.getElementById('annotateBar').classList.add('hidden');
     }
     // unit picker shows only while measuring or dimensioning
-    document.getElementById('unitPicker').classList.toggle('hidden', !(t === 'measure' || t === 'dimension'));
-    document.getElementById('btnAnnotate').classList.toggle('active', t === 'annotate');
-    document.getElementById('btnDraw').classList.toggle('active', t === 'draw');
-    document.getElementById('btnEdit').classList.toggle('active', t === 'edit');
-    document.getElementById('btnMeasure').classList.toggle('active', t === 'measure');
-    document.getElementById('btnDimension').classList.toggle('active', t === 'dimension');
+    document.getElementById('unitPicker').classList.toggle('hidden', !(tool === 'measure' || tool === 'dimension'));
+    document.getElementById('btnAnnotate').classList.toggle('active', tool === 'annotate');
+    document.getElementById('btnDraw').classList.toggle('active', tool === 'draw');
+    document.getElementById('btnEdit').classList.toggle('active', tool === 'edit');
+    document.getElementById('btnMeasure').classList.toggle('active', tool === 'measure');
+    document.getElementById('btnDimension').classList.toggle('active', tool === 'dimension');
     updateDrawPalette();
-    document.getElementById('btnClearMeasure').classList.toggle('hidden', t !== 'measure');
+    document.getElementById('btnClearMeasure').classList.toggle('hidden', tool !== 'measure');
     render();
   }
 
@@ -2518,20 +2612,15 @@
     pal.classList.toggle('above-annotate', state.tool === 'annotate' && state.annotateSub === 'sketch');
   }
 
-  var ANNOTATE_HINTS = {
-    sketch: 'ارسم بإصبعك على الرسمة',
-    arrow: 'اسحب من نقطة لنقطة عشان ترسم سهم',
-    text: 'دوس على مكان الملاحظة',
-    revcloud: 'اسحب مستطيل حوالين المنطقة اللي عايز تعلّم عليها',
-    recording: 'دوس على مكان التسجيل الصوتي — ودوس على الدبوس الأحمر عشان تسمعه',
-    image: 'دوس على مكان الصورة — ودوس على الصورة عشان تكبّرها'
-  };
+  // Annotation hints are resolved through t() at call time (not a static
+  // object): switching language must change the hint immediately, even
+  // when the annotate tool is already active.
   function setAnnotateSub(sub) {
     state.annotateSub = sub;
     document.querySelectorAll('#annotateBar .sub-btn').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-sub') === sub);
     });
-    measureLabel.textContent = ANNOTATE_HINTS[sub] || '';
+    measureLabel.textContent = t('hint' + sub.charAt(0).toUpperCase() + sub.slice(1));
     updateDrawPalette();
     render();
   }
@@ -2539,19 +2628,19 @@
     b.addEventListener('click', function () { setAnnotateSub(b.getAttribute('data-sub')); });
   });
   document.getElementById('btnAnnotate').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تضيف ملاحظة'); return; }
+    if (!state.doc) { showInfo(t('openFirstNote')); return; }
     setTool('annotate');
   });
   document.getElementById('btnDraw').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان ترسم'); return; }
+    if (!state.doc) { showInfo(t('openFirstDraw')); return; }
     setTool('draw');
   });
   document.getElementById('btnEdit').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تعدّل'); return; }
+    if (!state.doc) { showInfo(t('openFirstEdit')); return; }
     setTool('edit');
   });
   document.getElementById('btnDimension').addEventListener('click', function () {
-    if (!state.doc) { showInfo('افتح ملف الأول عشان تقيس بُعد'); return; }
+    if (!state.doc) { showInfo(t('openFirstDim')); return; }
     setTool('dimension');
   });
 
@@ -2564,8 +2653,13 @@
     document.getElementById('optFastRender').checked = settings.fastRender;
     document.getElementById('optFitAll').checked = settings.fitAll;
     document.getElementById('optShowGiantLoops').checked = settings.showGiantLoops;
-    document.getElementById('versionLabel').textContent = 'الإصدار الحالي: ' + APP_VERSION.version;
+    document.getElementById('versionLabel').textContent = t('currentVersion', { v: APP_VERSION.version });
   }
+  // Language picker in Settings (v1.8.1): العربية / English / Français.
+  // Applies immediately — no restart — via applyLanguage().
+  document.querySelectorAll('#langChoices .lang-choice').forEach(function (b) {
+    b.addEventListener('click', function () { setLanguage(b.getAttribute('data-lang')); });
+  });
   document.querySelectorAll('#bgChoices .bg-choice').forEach(function (b) {
     b.addEventListener('click', function () {
       settings.bg = b.getAttribute('data-bg');
@@ -2609,9 +2703,10 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.0', code: 36 };
+  var APP_VERSION = { version: '1.8.1', code: 37 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
+  var pendingUpdateTag = '';
 
   function parseReleaseCode(tag) {
     if (!tag) return 0;
@@ -2635,16 +2730,17 @@
             if (/\.apk$/i.test(a.name)) apk = a;
           });
           pendingUpdateUrl = apk ? apk.browser_download_url : rel.html_url;
+          pendingUpdateTag = rel.tag_name || '';
           // إشعار صغير فقط (سناكبار) — من غير بانر كبير ومن غير توست تاني
           document.getElementById('updateText').textContent =
-            'تحديث جديد ' + (rel.tag_name || '') + ' متاح';
+            t('updateAvailable', { tag: pendingUpdateTag });
           document.getElementById('updateBanner').classList.remove('hidden');
         } else if (manual) {
-          showHomeToast('إنت على أحدث إصدار ✓ (' + APP_VERSION.version + ')');
+          showHomeToast(t('upToDate', { v: APP_VERSION.version }));
         }
       })
       .catch(function () {
-        if (manual) showHomeToast('تعذّر التحقق من التحديثات — اتأكد من النت وحاول تاني');
+        if (manual) showHomeToast(t('updateCheckFail'));
       });
   }
   document.getElementById('btnUpdate').addEventListener('click', function () {
@@ -2658,6 +2754,7 @@
   });
 
   // ---------- init ----------
+  applyLanguage(); // sets lang/dir + all static labels before first paint
   applySettingsUI();
   updateUndoButtons();
   openDB().then(function () { loadLibrary(); cacheWasmEngine(); });
@@ -2675,6 +2772,7 @@
     checkIntentFile: checkIntentFile, loadDWG: loadDWG, ensureSearchIndex: ensureSearchIndex,
     entityBounds: entityBounds, isTooSmall: isTooSmall, requestRender: requestRender,
     showFileInfo: showFileInfo, closeInfoSheet: closeInfoSheet, buildInfoSheet: buildInfoSheet,
-    drawTinyPixels: drawTinyPixels, cssToRgb: cssToRgb, fitView: fitView
+    drawTinyPixels: drawTinyPixels, cssToRgb: cssToRgb, fitView: fitView,
+    setLanguage: setLanguage, applyLanguage: applyLanguage, t: t, settings: settings
   };
 })();

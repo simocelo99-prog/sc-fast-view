@@ -348,6 +348,14 @@ button { font-family: inherit; }
   flex: 0 0 auto; padding: 10px 16px; border: none; border-radius: 999px;
   background: #EEF0FF; color: #4F46E5; font-size: 14px; font-weight: 800; cursor: pointer;
 }
+/* ---------- Language picker (v1.8.1): العربية / English / Français ---------- */
+.lang-choices { display: flex; gap: 6px; flex: 0 0 auto; }
+.lang-choice {
+  padding: 9px 13px; border: 1px solid #E5E7EB; border-radius: 999px;
+  background: #F5F6FA; color: #4B5563; font-size: 13.5px; font-weight: 700;
+  cursor: pointer; font-family: inherit;
+}
+.lang-choice.selected { background: #4F46E5; border-color: #4F46E5; color: #fff; }
 .about-mail { color: #4F46E5; font-weight: 700; text-decoration: none; direction: ltr; unicode-bidi: embed; }
 .about-mail:active { text-decoration: underline; }
 .about-logo-wrap { display: flex; justify-content: center; padding: 6px 0 2px; }
@@ -538,3 +546,16 @@ button { font-family: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading-title { font-size: 17px; font-weight: 800; margin-bottom: 6px; }
 .loading-sub { font-size: 13.5px; color: #CBD5E1; line-height: 1.6; }
+
+/* ---------- LTR layout (English / Français, v1.8.1) ----------
+   Most layout is flexbox and flips automatically with dir=ltr. These
+   rules fix the few hardcoded RTL details: right-aligned text blocks,
+   the back arrows (which point right in RTL), and the switch knob
+   (off=left, on=right in LTR; the RTL knob stays as it was). */
+[dir="ltr"] .file-card,
+[dir="ltr"] .dwg-note,
+[dir="ltr"] .search-result { text-align: left; }
+[dir="ltr"] #btnBack svg { transform: scaleX(-1); }
+[dir="ltr"] #btnBackSettings { transform: scaleX(-1); }
+[dir="ltr"] .slider::before { right: auto; left: 3px; }
+[dir="ltr"] .switch input:checked + .slider::before { transform: translateX(22px); }
