@@ -416,11 +416,13 @@ button { font-family: inherit; }
 /* شريط إجراءات التعديل (فوق شريط الأدوات) */
 .edit-bar {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
-  display: flex; gap: 4px; z-index: 6;
-  background: rgba(15, 23, 42, .94); border-radius: 999px; padding: 6px;
+  display: flex; flex-direction: column; gap: 2px; z-index: 6;
+  background: rgba(15, 23, 42, .94); border-radius: 20px; padding: 6px;
   box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  max-width: calc(100vw - 16px);
 }
 .edit-bar.hidden { display: none; }
+.edit-bar .edit-row { display: flex; gap: 4px; justify-content: center; }
 .edit-bar button {
   padding: 9px 16px; border: none; border-radius: 999px; cursor: pointer;
   background: transparent; color: #fff; font-size: 13.5px; font-weight: 800; font-family: inherit;
@@ -428,6 +430,20 @@ button { font-family: inherit; }
 }
 .edit-bar button.active { background: #4F46E5; }
 .edit-bar button:active { background: rgba(255,255,255,.14); }
+/* صف أدوات التعديل الخمسة (قص/تمديد/إزاحة/تدوير/شطف) */
+.edit-tools-row button { padding: 8px 10px; font-size: 12.5px; }
+/* صف إدخال المسافة / نصف القطر — يظهر بس لأدوات الإزاحة والتدوير والشطف */
+.edit-dist-row {
+  display: flex; gap: 8px; align-items: center; justify-content: center;
+  padding: 4px 10px 2px; color: #fff; font-size: 13px; font-weight: 700;
+}
+.edit-dist-row.hidden { display: none; }
+.edit-dist-row input {
+  width: 96px; padding: 6px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.25);
+  background: rgba(255,255,255,.1); color: #fff; font-size: 14px; font-family: inherit;
+  outline: none; text-align: center;
+}
+.edit-dist-row input:focus { border-color: #4F46E5; }
 
 /* لوحة ألوان الرسم (فوق شريط الأدوات) */
 .draw-palette {

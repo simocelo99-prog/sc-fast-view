@@ -84,9 +84,22 @@
       <button id="btnZoomOut" data-i18n-title="zoomOutTitle" title="تصغير">−</button>
     </div>
     <div class="edit-bar hidden" id="editBar">
-      <button id="btnEditMove" data-i18n="editMove">↔️ نقل</button>
-      <button id="btnEditDelete" data-i18n="editDelete">🗑️ حذف</button>
-      <button id="btnEditCancel" data-i18n="editCancel">✕ إلغاء</button>
+      <div class="edit-row">
+        <button id="btnEditMove" data-i18n="editMove">↔️ نقل</button>
+        <button id="btnEditDelete" data-i18n="editDelete">🗑️ حذف</button>
+        <button id="btnEditCancel" data-i18n="editCancel">✕ إلغاء</button>
+      </div>
+      <div class="edit-row edit-tools-row" id="editToolsRow">
+        <button class="edit-tool-btn" id="btnEditTrim" data-edit-sub="trim" data-i18n="editTrim">✂️ قص</button>
+        <button class="edit-tool-btn" id="btnEditExtend" data-edit-sub="extend" data-i18n="editExtend">➡️ تمديد</button>
+        <button class="edit-tool-btn" id="btnEditOffset" data-edit-sub="offset" data-i18n="editOffset">⧉ إزاحة</button>
+        <button class="edit-tool-btn" id="btnEditFillet" data-edit-sub="fillet" data-i18n="editFillet">⌒ تدوير</button>
+        <button class="edit-tool-btn" id="btnEditChamfer" data-edit-sub="chamfer" data-i18n="editChamfer">📐 شطف</button>
+      </div>
+      <div class="edit-dist-row hidden" id="editDistRow">
+        <span id="editDistLabel">المسافة</span>
+        <input type="number" id="editDistInput" value="1" min="0.01" step="any" inputmode="decimal">
+      </div>
     </div>
     <div class="draw-palette hidden" id="drawPalette">
       <button class="color-dot selected" data-color="#EF4444" style="background:#EF4444" data-i18n-title="colorRed" title="أحمر"></button>

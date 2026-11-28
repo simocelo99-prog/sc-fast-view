@@ -169,6 +169,15 @@
     imageCache: {},
     editMoveArmed: false,
     editDrag: null,
+    // DWG edit sub-tools inside Edit (v1.8.2): 'trim' | 'extend' | 'offset'
+    // | 'fillet' | 'chamfer'. editFirst = first picked entity for the
+    // two-pick tools (fillet/chamfer); editTapPoint = world point of the
+    // tap that picked the target (decides trim keep-side / extend end /
+    // fillet corner side); editDist = distance/radius from the input row.
+    editSub: null,
+    editFirst: null,
+    editTapPoint: null,
+    editDist: 1,
     pendingNote: null,
     undoStack: [],
     redoStack: []
@@ -1881,9 +1890,18 @@
     }
     // --- edit: tap an entity to select it ---
     if (state.tool === 'edit') {
+      if (state.editSub) {
+        handleEditSubTap(wx, wy);
+        render();
+        return;
+      }
       var bestE = nearestEntity(wx, wy);
       if (bestE) {
         state.selected = bestE;
+        // record the tap: trim keeps the side of this tap, and fillet &
+        // chamfer use it as the first pick's tap when the tool is armed
+        // from the edit bar (setEditSub must not clear it)
+        state.editTapPoint = [wx, wy];
         showEditBar();
         showInfo(describeEntity(bestE));
       } else {
@@ -2156,6 +2174,538 @@
     else if (g.type === 'group') { (g.items || []).forEach(function (it) { translateEntity(it, dx, dy); }); }
   }
 
+  // ---------- edit geometry (v1.8.2) ----------
+  // Pure functions over the parsed entity model (line / polyline / circle).
+  // No DOM access here, so the Node harness extracts and tests this block
+  // on its own (see test-edit-geom.mjs). Every tool returns
+  // { ok: true, changes: [{ g, entity }], added: [...] } on success —
+  // `changes` replace an entity's geometry in place (same object, so the
+  // undo system can snapshot it), `added` are brand-new entities to insert
+  // — or { ok: false, reason } on failure; the UI maps the reason to a
+  // toast instead of doing something wrong.
+  // BEGIN EDIT_GEOM
+  var editGeom = (function () {
+    var EPS = 1e-9;
+    function clone(o) { return JSON.parse(JSON.stringify(o)); }
+    function sub(a, b) { return [a[0] - b[0], a[1] - b[1]]; }
+    function add(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+    function mul(a, s) { return [a[0] * s, a[1] * s]; }
+    function dot(a, b) { return a[0] * b[0] + a[1] * b[1]; }
+    function cross(a, b) { return a[0] * b[1] - a[1] * b[0]; }
+    function len(a) { return Math.hypot(a[0], a[1]); }
+    function unit(a) { var l = len(a); return l < EPS ? [0, 0] : [a[0] / l, a[1] / l]; }
+    function perp(a) { return [-a[1], a[0]]; } // left normal
+    function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    // segment-segment intersection -> {x, y, t, u} (t along ab, u along cd) or null
+    function segInt(ax, ay, bx, by, cx, cy, dx, dy) {
+      var r = [bx - ax, by - ay], s = [dx - cx, dy - cy];
+      var den = cross(r, s);
+      if (Math.abs(den) < 1e-12) return null;
+      var qp = [cx - ax, cy - ay];
+      var t = cross(qp, s) / den, u = cross(qp, r) / den;
+      if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) return null;
+      return { x: ax + t * r[0], y: ay + t * r[1], t: clamp(t, 0, 1), u: clamp(u, 0, 1) };
+    }
+    // infinite-line intersection -> {x, y} or null (parallel)
+    function lineInt(ax, ay, bx, by, cx, cy, dx, dy) {
+      var r = [bx - ax, by - ay], s = [dx - cx, dy - cy];
+      var den = cross(r, s);
+      if (Math.abs(den) < 1e-12) return null;
+      var qp = [cx - ax, cy - ay];
+      var t = cross(qp, s) / den;
+      return { x: ax + t * r[0], y: ay + t * r[1], t: t };
+    }
+    // closest point on segment ab to p -> {x, y, t, d}
+    function ptSeg(p, a, b) {
+      var ab = sub(b, a), l2 = dot(ab, ab);
+      var t = l2 < EPS ? 0 : dot(sub(p, a), ab) / l2;
+      t = clamp(t, 0, 1);
+      var q = add(a, mul(ab, t));
+      return { x: q[0], y: q[1], t: t, d: dist(p, q) };
+    }
+    // segment ab vs circle c -> [{x, y, t}] (0, 1 or 2 hits)
+    function segCircle(a, b, c) {
+      var d = sub(b, a), f = sub(a, [c.cx, c.cy]);
+      var A = dot(d, d), B = 2 * dot(f, d), C = dot(f, f) - c.r * c.r;
+      var disc = B * B - 4 * A * C;
+      if (disc < 0 || A < EPS) return [];
+      var sq = Math.sqrt(disc), out = [];
+      [-B - sq, -B + sq].forEach(function (num) {
+        var t = num / (2 * A);
+        if (t >= -1e-9 && t <= 1 + 1e-9) out.push({ x: a[0] + d[0] * t, y: a[1] + d[1] * t, t: clamp(t, 0, 1) });
+      });
+      return out;
+    }
+
+    function ptsOf(g) {
+      if (!g) return null;
+      if (g.type === 'line') return [[g.x1, g.y1], [g.x2, g.y2]];
+      if (g.type === 'polyline') return (g.points || []).slice();
+      return null;
+    }
+    function isClosedPts(pts) {
+      return !!pts && pts.length > 2 && dist(pts[0], pts[pts.length - 1]) < 1e-9;
+    }
+    function pathLen(pts) {
+      var L = 0;
+      for (var i = 0; i < pts.length - 1; i++) L += dist(pts[i], pts[i + 1]);
+      return L;
+    }
+    function cumLen(pts) {
+      var c = [0];
+      for (var i = 0; i < pts.length - 1; i++) c.push(c[i] + dist(pts[i], pts[i + 1]));
+      return c;
+    }
+    // point at path-length s along pts (clamped to the ends)
+    function pointAtS(pts, cum, s) {
+      if (s <= 0) return pts[0].slice();
+      var total = cum[cum.length - 1];
+      if (s >= total) return pts[pts.length - 1].slice();
+      for (var i = 0; i < cum.length - 1; i++) {
+        if (s <= cum[i + 1]) {
+          var segL = cum[i + 1] - cum[i];
+          var f = segL < EPS ? 0 : (s - cum[i]) / segL;
+          return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f];
+        }
+      }
+      return pts[pts.length - 1].slice();
+    }
+    // split path at length s -> { before, after }; both include the split point
+    function splitPath(pts, s) {
+      var cum = cumLen(pts), p = pointAtS(pts, cum, s);
+      var before = [], after = [p], placed = false;
+      for (var i = 0; i < pts.length; i++) {
+        if (!placed && cum[i] >= s - 1e-9) { before.push(p); placed = true; }
+        if (cum[i] < s - 1e-9) before.push(pts[i]);
+        else after.push(pts[i]);
+      }
+      if (!placed) before.push(p);
+      return { before: before, after: after };
+    }
+    // nearest point on a path -> { s, x, y, d, seg }
+    function projectToPath(pts, p) {
+      var best = { s: 0, x: pts[0][0], y: pts[0][1], d: Infinity, seg: 0 };
+      var cum = cumLen(pts);
+      for (var i = 0; i < pts.length - 1; i++) {
+        var r = ptSeg(p, pts[i], pts[i + 1]);
+        if (r.d < best.d) best = { s: cum[i] + r.t * dist(pts[i], pts[i + 1]), x: r.x, y: r.y, d: r.d, seg: i };
+      }
+      return best;
+    }
+    // all intersections of a target path with another entity, as { s, x, y }
+    // (s = path-length along the target, sorted ascending)
+    function pathIntersections(pts, other) {
+      var out = [];
+      var cum = cumLen(pts);
+      function addAt(segIdx, tt, x, y) {
+        out.push({ s: cum[segIdx] + tt * dist(pts[segIdx], pts[segIdx + 1]), x: x, y: y });
+      }
+      if (other.type === 'line' || other.type === 'polyline') {
+        var oPts = ptsOf(other);
+        for (var i = 0; i < pts.length - 1; i++) {
+          for (var j = 0; j < oPts.length - 1; j++) {
+            var hit = segInt(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], oPts[j][0], oPts[j][1], oPts[j + 1][0], oPts[j + 1][1]);
+            if (hit) addAt(i, hit.t, hit.x, hit.y);
+          }
+        }
+      } else if (other.type === 'circle') {
+        for (var k = 0; k < pts.length - 1; k++) {
+          segCircle(pts[k], pts[k + 1], other).forEach(function (h) { addAt(k, h.t, h.x, h.y); });
+        }
+      }
+      out.sort(function (a, b) { return a.s - b.s; });
+      return out;
+    }
+    // distance from a point to any entity (line/polyline/circle)
+    function distToEntityGeom(g, p) {
+      if (g.type === 'line' || g.type === 'polyline') return projectToPath(ptsOf(g), p).d;
+      if (g.type === 'circle') return Math.abs(dist(p, [g.cx, g.cy]) - g.r);
+      return Infinity;
+    }
+    // a copy of g with its geometry replaced by pts (line or polyline)
+    function withPoints(g, pts) {
+      var e = clone(g);
+      if (e.type === 'line') { e.x1 = pts[0][0]; e.y1 = pts[0][1]; e.x2 = pts[pts.length - 1][0]; e.y2 = pts[pts.length - 1][1]; }
+      else if (e.type === 'polyline') e.points = pts;
+      delete e._box;
+      return e;
+    }
+    // a brand-new entity on the same layer (and color) as g
+    function newEntityLike(g, type, fields) {
+      var e = { type: type, layer: g.layer };
+      if (g.color !== undefined) e.color = g.color;
+      Object.keys(fields).forEach(function (k) { e[k] = fields[k]; });
+      return e;
+    }
+    function fail(reason) { return { ok: false, reason: reason, changes: [], added: [] }; }
+
+    // ----- Trim: cut target at its intersection with cutter, keep the side of keepPt -----
+    // keepPt null -> keep the part before the first intersection (path order).
+    function trimEntity(target, cutter, keepPt) {
+      var pts = ptsOf(target);
+      if (!pts || pts.length < 2) return fail('type');
+      if (isClosedPts(pts)) return fail('closed');
+      if (cutter.type !== 'line' && cutter.type !== 'polyline' && cutter.type !== 'circle') return fail('type');
+      var hits = pathIntersections(pts, cutter);
+      if (!hits.length) return fail('no-intersect');
+      var total = pathLen(pts);
+      var kept;
+      if (!keepPt) {
+        kept = splitPath(pts, hits[0].s).before;
+      } else {
+        var keep = projectToPath(pts, keepPt);
+        var best = hits[0], bd = Infinity;
+        hits.forEach(function (h) { var d = Math.abs(h.s - keep.s); if (d < bd) { bd = d; best = h; } });
+        if (keep.s <= best.s) {
+          if (best.s < 1e-9) return fail('degenerate');
+          kept = splitPath(pts, best.s).before;
+        } else {
+          if (best.s > total - 1e-9) return fail('degenerate');
+          kept = splitPath(pts, best.s).after;
+        }
+      }
+      if (kept.length < 2 || pathLen(kept) < 1e-9) return fail('degenerate');
+      return { ok: true, changes: [{ g: target, entity: withPoints(target, kept) }], added: [] };
+    }
+
+    // ----- Extend: extend target's end nearest tapPt to the boundary -----
+    // tapPt null -> extend the end nearest the boundary.
+    function extendEntity(target, boundary, tapPt) {
+      var pts = ptsOf(target);
+      if (!pts || pts.length < 2) return fail('type');
+      if (isClosedPts(pts)) return fail('closed');
+      if (boundary.type !== 'line' && boundary.type !== 'polyline' && boundary.type !== 'circle') return fail('type');
+      var total = pathLen(pts);
+      var atStart;
+      if (tapPt) {
+        atStart = projectToPath(pts, tapPt).s < total / 2;
+      } else {
+        atStart = dist(pts[0], boundary.type === 'circle' ? [boundary.cx, boundary.cy] : ptsOf(boundary)[0]) <
+          dist(pts[pts.length - 1], boundary.type === 'circle' ? [boundary.cx, boundary.cy] : ptsOf(boundary)[0]);
+        // nearest end to the boundary entity (not just its first point)
+        var dStart = distToEntityGeom(boundary, pts[0]), dEnd = distToEntityGeom(boundary, pts[pts.length - 1]);
+        atStart = dStart < dEnd;
+      }
+      var endPt = atStart ? pts[0] : pts[pts.length - 1];
+      var inner = atStart ? pts[1] : pts[pts.length - 2];
+      var dir = unit(sub(endPt, inner));
+      if (len(dir) < EPS) return fail('degenerate');
+      if (distToEntityGeom(boundary, endPt) < 1e-6) return fail('touching');
+      // ray endPt + t*dir (t > 0); nearest hit on the boundary wins
+      var bestT = Infinity, hitPt = null;
+      function raySeg(a, b) {
+        var h = lineInt(endPt[0], endPt[1], endPt[0] + dir[0], endPt[1] + dir[1], a[0], a[1], b[0], b[1]);
+        if (!h || h.t <= 1e-9) return;
+        if (ptSeg([h.x, h.y], a, b).d > 1e-6) return;
+        if (h.t < bestT) { bestT = h.t; hitPt = [h.x, h.y]; }
+      }
+      if (boundary.type === 'line' || boundary.type === 'polyline') {
+        var bPts = ptsOf(boundary);
+        for (var i = 0; i < bPts.length - 1; i++) raySeg(bPts[i], bPts[i + 1]);
+      } else if (boundary.type === 'circle') {
+        var f = sub(endPt, [boundary.cx, boundary.cy]);
+        var B = 2 * dot(f, dir), C = dot(f, f) - boundary.r * boundary.r;
+        var disc = B * B - 4 * C;
+        if (disc >= 0) {
+          var sq = Math.sqrt(disc);
+          [(-B - sq) / 2, (-B + sq) / 2].forEach(function (tt) {
+            if (tt > 1e-9 && tt < bestT) { bestT = tt; hitPt = add(endPt, mul(dir, tt)); }
+          });
+        }
+      }
+      if (!hitPt) return fail('no-boundary');
+      var newPts = pts.slice();
+      if (atStart) newPts[0] = hitPt; else newPts[newPts.length - 1] = hitPt;
+      return { ok: true, changes: [{ g: target, entity: withPoints(target, newPts) }], added: [] };
+    }
+
+    // ----- Offset: parallel copy of an entity at distance d on sidePt's side -----
+    function offsetPolyline(pts, d, side, closed) {
+      var n = pts.length, off = [];
+      for (var i = 0; i < n - 1; i++) {
+        var dirv = unit(sub(pts[i + 1], pts[i]));
+        var nor = mul(perp(dirv), side * d);
+        off.push([add(pts[i], nor), add(pts[i + 1], nor)]);
+      }
+      var out = [];
+      if (!closed) {
+        out.push(off[0][0]);
+        for (var j = 1; j < off.length; j++) {
+          var m = lineInt(off[j - 1][0][0], off[j - 1][0][1], off[j - 1][1][0], off[j - 1][1][1], off[j][0][0], off[j][0][1], off[j][1][0], off[j][1][1]);
+          if (m && dist([m.x, m.y], pts[j]) < 5 * d + 1e-9) out.push([m.x, m.y]);
+          else { out.push(off[j - 1][1]); out.push(off[j][0]); } // bevel: sharp corner
+        }
+        out.push(off[off.length - 1][1]);
+      } else {
+        for (var v = 0; v < n - 1; v++) {
+          var prev = off[(v + off.length - 1) % off.length];
+          var next = off[v];
+          var mm = lineInt(prev[0][0], prev[0][1], prev[1][0], prev[1][1], next[0][0], next[0][1], next[1][0], next[1][1]);
+          if (mm && dist([mm.x, mm.y], pts[v]) < 5 * d + 1e-9) out.push([mm.x, mm.y]);
+          else { out.push(prev[1]); out.push(next[0]); }
+        }
+        out.push(out[0].slice());
+      }
+      return out;
+    }
+    function offsetEntity(entity, d, sidePt) {
+      if (!d || d <= 0) return fail('distance');
+      if (entity.type === 'line') {
+        var a = [entity.x1, entity.y1], b = [entity.x2, entity.y2];
+        var dir = unit(sub(b, a));
+        if (len(dir) < EPS) return fail('degenerate');
+        var nor = perp(dir);
+        var mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        var side = dot(sub(sidePt, mid), nor) >= 0 ? 1 : -1;
+        var sh = mul(nor, side * d);
+        return { ok: true, changes: [], added: [newEntityLike(entity, 'line', {
+          x1: a[0] + sh[0], y1: a[1] + sh[1], x2: b[0] + sh[0], y2: b[1] + sh[1]
+        })] };
+      }
+      if (entity.type === 'polyline') {
+        var pts = ptsOf(entity);
+        if (!pts || pts.length < 2) return fail('type');
+        // side from the segment nearest sidePt
+        var best = { d: Infinity, nor: [0, 1], mid: pts[0] };
+        for (var i = 0; i < pts.length - 1; i++) {
+          var r = ptSeg(sidePt, pts[i], pts[i + 1]);
+          if (r.d < best.d) {
+            var dv = unit(sub(pts[i + 1], pts[i]));
+            best = { d: r.d, nor: perp(dv), mid: [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2] };
+          }
+        }
+        var side2 = dot(sub(sidePt, best.mid), best.nor) >= 0 ? 1 : -1;
+        var newPts = offsetPolyline(pts, d, side2, isClosedPts(pts));
+        return { ok: true, changes: [], added: [newEntityLike(entity, 'polyline', { points: newPts })] };
+      }
+      if (entity.type === 'circle') {
+        var inside = dist(sidePt, [entity.cx, entity.cy]) < entity.r;
+        var nr = inside ? entity.r - d : entity.r + d;
+        if (nr <= 1e-9) return fail('radius');
+        return { ok: true, changes: [], added: [newEntityLike(entity, 'circle', { cx: entity.cx, cy: entity.cy, r: nr })] };
+      }
+      return fail('type');
+    }
+
+    // ----- Fillet / Chamfer shared corner machinery -----
+    // The corner between two entities: intersection C of their active
+    // segments (the segments nearest the taps), plus the unit directions
+    // u1/u2 from C toward each entity's kept side (the tap side).
+    // Returns { c, u1, u2, sC1, sC2, pts1, pts2, seg1, seg2 } or fail().
+    function findCorner(e1, e2, tapPt1, tapPt2) {
+      // the nearest few segments of a path to a tap, closest first. A tap
+      // in a dense drawing can sit on an overlapping segment that does not
+      // meet the other entity, so the corner search must try more than the
+      // single nearest segment per entity. On ties (a tap exactly on a
+      // vertex) the OUTGOING segment comes first, so the corner sits at
+      // seg.a and the fillet/chamfer tangent point has room on the tap side.
+      function nearSegs(g, tap) {
+        var pts = ptsOf(g);
+        if (!pts) return [];
+        var arr = [];
+        for (var i = 0; i < pts.length - 1; i++) {
+          var r = ptSeg(tap, pts[i], pts[i + 1]);
+          arr.push({ i: i, a: pts[i], b: pts[i + 1], d: r.d });
+        }
+        arr.sort(function (x, y) { return Math.abs(x.d - y.d) > 1e-9 ? x.d - y.d : y.i - x.i; });
+        return arr.slice(0, 3);
+      }
+      var pts1 = ptsOf(e1), pts2 = ptsOf(e2);
+      if (!pts1 || !pts2) return fail('type');
+      var segs1 = nearSegs(e1, tapPt1), segs2 = nearSegs(e2, tapPt2);
+      if (!segs1.length || !segs2.length) return fail('type');
+      var s1 = segs1[0], s2 = segs2[0], C = null;
+      outer: for (var i = 0; i < segs1.length; i++) {
+        for (var j = 0; j < segs2.length; j++) {
+          var c = segInt(segs1[i].a[0], segs1[i].a[1], segs1[i].b[0], segs1[i].b[1],
+                         segs2[j].a[0], segs2[j].a[1], segs2[j].b[0], segs2[j].b[1]);
+          if (c) { s1 = segs1[i]; s2 = segs2[j]; C = [c.x, c.y]; break outer; }
+        }
+      }
+      if (!C) {
+        var li = lineInt(s1.a[0], s1.a[1], s1.b[0], s1.b[1], s2.a[0], s2.a[1], s2.b[0], s2.b[1]);
+        if (!li) return fail('parallel');
+        var p = [li.x, li.y];
+        if (ptSeg(p, s1.a, s1.b).d > 1e-6 || ptSeg(p, s2.a, s2.b).d > 1e-6) return fail('no-corner');
+        C = p;
+      }
+      // Path positions of the corner and of each tap: they decide the kept
+      // side on each entity (sT >= sC -> keep the "after" part). The tangent
+      // direction u1/u2 uses the SAME side test, or the arc lands on the
+      // wrong side of the corner.
+      var sC1 = projectToPath(pts1, C).s, sC2 = projectToPath(pts2, C).s;
+      var sT1 = projectToPath(pts1, tapPt1).s, sT2 = projectToPath(pts2, tapPt2).s;
+      function dirAlong(seg, sT, sC) {
+        var d = unit(sub(seg.b, seg.a)); // path direction along this segment
+        return sT >= sC ? d : mul(d, -1);
+      }
+      var u1 = dirAlong(s1, sT1, sC1), u2 = dirAlong(s2, sT2, sC2);
+      return { ok: true, c: C, u1: u1, u2: u2, sC1: sC1, sC2: sC2, sT1: sT1, sT2: sT2, pts1: pts1, pts2: pts2, seg1: s1, seg2: s2 };
+    }
+    // trim an entity's path at path-length sT, keeping the tap side
+    function trimPathAt(pts, sC, sT, sTrim) {
+      var keepAfter = sT >= sC;
+      // if the tap sits right on the corner, keep the longer part
+      if (Math.abs(sT - sC) < 1e-9) keepAfter = (pathLen(pts) - sTrim) > sTrim;
+      var part = keepAfter ? splitPath(pts, sTrim).after : splitPath(pts, sTrim).before;
+      return part;
+    }
+    // arc samples from T1 to T2 around center O (radius r), through the
+    // midpoint M (the arc cuts the corner off, so M is the circle point
+    // nearest the corner C — toward C, not away from it)
+    function arcSamples(O, r, T1, T2, C) {
+      var M = add(O, mul(unit(sub(C, O)), r));
+      function ang(p) { return Math.atan2(p[1] - O[1], p[0] - O[0]); }
+      var a1 = ang(T1), aM = ang(M), a2 = ang(T2);
+      function lerpAngle(from, to, f) {
+        var d = to - from;
+        while (d > Math.PI) d -= 2 * Math.PI;
+        while (d < -Math.PI) d += 2 * Math.PI;
+        return from + d * f;
+      }
+      var N = 8, pts = [];
+      for (var i = 0; i <= N; i++) pts.push([O[0] + r * Math.cos(lerpAngle(a1, aM, i / N)), O[1] + r * Math.sin(lerpAngle(a1, aM, i / N))]);
+      for (var j = 1; j <= N; j++) pts.push([O[0] + r * Math.cos(lerpAngle(aM, a2, j / N)), O[1] + r * Math.sin(lerpAngle(aM, a2, j / N))]);
+      return pts;
+    }
+    // fillet/chamfer of ONE polyline at the interior vertex nearest tapPt
+    function cornerOnSamePolyline(g, tapPt, isFillet, v1, v2) {
+      var pts = ptsOf(g);
+      if (!pts || pts.length < 3) return fail('type');
+      if (isClosedPts(pts)) return fail('closed');
+      // nearest interior vertex
+      var vi = -1, bd = Infinity;
+      for (var i = 1; i < pts.length - 1; i++) {
+        var d = dist(tapPt, pts[i]);
+        if (d < bd) { bd = d; vi = i; }
+      }
+      if (vi < 0) return fail('no-corner');
+      var V = pts[vi], P = pts[vi - 1], N = pts[vi + 1];
+      var uP = unit(sub(P, V)), uN = unit(sub(N, V));
+      var cosT = clamp(dot(uP, uN), -1, 1);
+      var theta = Math.acos(cosT);
+      if (theta < 1e-6 || theta > Math.PI - 1e-6) return fail('parallel');
+      if (isFillet) {
+        var r = v1;
+        var tt = r / Math.tan(theta / 2);
+        if (tt > Math.min(dist(P, V), dist(N, V)) + 1e-9) return fail('radius');
+        var T1 = add(V, mul(uP, tt)), T2 = add(V, mul(uN, tt));
+        var bis = unit(add(uP, uN));
+        var O = add(V, mul(bis, r / Math.sin(theta / 2)));
+        var arc = arcSamples(O, r, T1, T2, V);
+        var newPts = pts.slice(0, vi).concat([T1]).concat(arc.slice(1, -1)).concat([T2]).concat(pts.slice(vi + 1));
+        return { ok: true, changes: [{ g: g, entity: withPoints(g, newPts) }], added: [] };
+      }
+      // chamfer: cut the vertex with a straight segment
+      var d1 = v1, d2 = v2;
+      if (d1 > dist(P, V) + 1e-9 || d2 > dist(N, V) + 1e-9) return fail('radius');
+      var C1 = add(V, mul(uP, d1)), C2 = add(V, mul(uN, d2));
+      var newPts2 = pts.slice(0, vi).concat([C1, C2]).concat(pts.slice(vi + 1));
+      return { ok: true, changes: [{ g: g, entity: withPoints(g, newPts2) }], added: [] };
+    }
+
+    function filletEntities(e1, e2, radius, tapPt1, tapPt2) {
+      if (!radius || radius <= 0) return fail('distance');
+      if (e1 === e2) return cornerOnSamePolyline(e1, tapPt1 || tapPt2, true, radius, 0);
+      var t2 = tapPt2 || tapPt1;
+      var corner = findCorner(e1, e2, tapPt1 || t2, t2);
+      if (!corner.ok) return corner;
+      var theta = Math.acos(clamp(dot(corner.u1, corner.u2), -1, 1));
+      if (theta < 1e-6 || theta > Math.PI - 1e-6) return fail('parallel');
+      var tt = radius / Math.tan(theta / 2);
+      // tangent points must lie on the active segments, on the tap side:
+      // remaining length from C toward the tap side along each segment
+      var rem1 = corner.sT1 >= corner.sC1 ? dist(corner.c, corner.seg1.b) : dist(corner.c, corner.seg1.a);
+      var rem2 = corner.sT2 >= corner.sC2 ? dist(corner.c, corner.seg2.b) : dist(corner.c, corner.seg2.a);
+      var sT1 = corner.sC1 + (corner.sT1 >= corner.sC1 ? tt : -tt);
+      var sT2 = corner.sC2 + (corner.sT2 >= corner.sC2 ? tt : -tt);
+      if (tt > rem1 + 1e-9 || tt > rem2 + 1e-9) return fail('radius');
+      var T1 = pointAtS(corner.pts1, cumLen(corner.pts1), sT1);
+      var T2 = pointAtS(corner.pts2, cumLen(corner.pts2), sT2);
+      var bis = unit(add(corner.u1, corner.u2));
+      var O = add(corner.c, mul(bis, radius / Math.sin(theta / 2)));
+      var arc = arcSamples(O, radius, T1, T2, corner.c);
+      var newPts1 = trimPathAt(corner.pts1, corner.sC1, corner.sT1, sT1);
+      var newPts2 = trimPathAt(corner.pts2, corner.sC2, corner.sT2, sT2);
+      if (newPts1.length < 2 || newPts2.length < 2) return fail('degenerate');
+      return {
+        ok: true,
+        changes: [
+          { g: e1, entity: withPoints(e1, newPts1) },
+          { g: e2, entity: withPoints(e2, newPts2) }
+        ],
+        added: [newEntityLike(e1, 'polyline', { points: arc })]
+      };
+    }
+
+    function chamferEntities(e1, e2, d1, d2, tapPt1, tapPt2) {
+      if (!d1 || d1 <= 0 || !d2 || d2 <= 0) return fail('distance');
+      if (e1 === e2) return cornerOnSamePolyline(e1, tapPt1 || tapPt2, false, d1, d2);
+      var t2 = tapPt2 || tapPt1;
+      var corner = findCorner(e1, e2, tapPt1 || t2, t2);
+      if (!corner.ok) return corner;
+      var sC1 = corner.sC1, sC2 = corner.sC2;
+      var sT1 = corner.sC1 + (corner.sT1 >= corner.sC1 ? d1 : -d1);
+      var sT2 = corner.sC2 + (corner.sT2 >= corner.sC2 ? d2 : -d2);
+      var rem1 = corner.sT1 >= corner.sC1 ? dist(corner.c, corner.seg1.b) : dist(corner.c, corner.seg1.a);
+      var rem2 = corner.sT2 >= corner.sC2 ? dist(corner.c, corner.seg2.b) : dist(corner.c, corner.seg2.a);
+      if (d1 > rem1 + 1e-9 || d2 > rem2 + 1e-9) return fail('radius');
+      var C1 = pointAtS(corner.pts1, cumLen(corner.pts1), sT1);
+      var C2 = pointAtS(corner.pts2, cumLen(corner.pts2), sT2);
+      var newPts1 = trimPathAt(corner.pts1, sC1, corner.sT1, sT1);
+      var newPts2 = trimPathAt(corner.pts2, sC2, corner.sT2, sT2);
+      if (newPts1.length < 2 || newPts2.length < 2) return fail('degenerate');
+      return {
+        ok: true,
+        changes: [
+          { g: e1, entity: withPoints(e1, newPts1) },
+          { g: e2, entity: withPoints(e2, newPts2) }
+        ],
+        added: [newEntityLike(e1, 'line', { x1: C1[0], y1: C1[1], x2: C2[0], y2: C2[1] })]
+      };
+    }
+
+    return {
+      trimEntity: trimEntity, extendEntity: extendEntity, offsetEntity: offsetEntity,
+      filletEntities: filletEntities, chamferEntities: chamferEntities,
+      segInt: segInt, ptSeg: ptSeg, ptsOf: ptsOf, pathLen: pathLen,
+      projectToPath: projectToPath, distToEntityGeom: distToEntityGeom
+    };
+  })();
+  // END EDIT_GEOM
+
+  // Geometry-edit undo: a geom-edit action snapshots every entity it
+  // modifies (before/after) and lists the entities it created. Undo
+  // restores the before snapshots and removes the created entities; redo
+  // restores the after snapshots and re-inserts them. Session-only, like
+  // move/delete — reopening the file re-parses the original DWG.
+  function snapshotEntity(g) {
+    var c = JSON.parse(JSON.stringify(g));
+    delete c._box;
+    return c;
+  }
+  function restoreEntity(g, snap) {
+    Object.keys(g).forEach(function (k) { if (k !== '_box') delete g[k]; });
+    var c = JSON.parse(JSON.stringify(snap));
+    Object.keys(c).forEach(function (k) { g[k] = c[k]; });
+    delete g._box;
+  }
+  function applyGeomEdit(result) {
+    var action = { type: 'geom-edit', changes: [], added: [] };
+    (result.changes || []).forEach(function (ch) {
+      var before = snapshotEntity(ch.g);
+      restoreEntity(ch.g, ch.entity);
+      action.changes.push({ g: ch.g, before: before, after: snapshotEntity(ch.g) });
+    });
+    (result.added || []).forEach(function (e) {
+      state.doc.entities.push(e);
+      action.added.push(e);
+    });
+    pushUndo(action);
+  }
+
   function removeFrom(arr, item) {
     var i = arr.indexOf(item);
     if (i !== -1) arr.splice(i, 1);
@@ -2208,6 +2758,14 @@
       a.g._deleted = !isUndo;
     } else if (a.type === 'move-entity') {
       translateEntity(a.g, isUndo ? -a.dx : a.dx, isUndo ? -a.dy : a.dy);
+    } else if (a.type === 'geom-edit') {
+      a.changes.forEach(function (ch) {
+        restoreEntity(ch.g, isUndo ? ch.before : ch.after);
+      });
+      (a.added || []).forEach(function (e) {
+        if (isUndo) removeFrom(state.doc.entities, e);
+        else if (state.doc.entities.indexOf(e) === -1) state.doc.entities.push(e);
+      });
     }
   }
   function doUndo() {
@@ -2236,12 +2794,27 @@
   function hideEditBar() {
     editBarEl.classList.add('hidden');
     state.editMoveArmed = false;
+    state.editSub = null;
+    state.editFirst = null;
+    state.editTapPoint = null;
+    updateEditBar();
   }
+  var editSubBtns = { trim: 'btnEditTrim', extend: 'btnEditExtend', offset: 'btnEditOffset', fillet: 'btnEditFillet', chamfer: 'btnEditChamfer' };
   function updateEditBar() {
     document.getElementById('btnEditMove').classList.toggle('active', state.editMoveArmed);
+    Object.keys(editSubBtns).forEach(function (sub) {
+      document.getElementById(editSubBtns[sub]).classList.toggle('active', state.editSub === sub);
+    });
+    // distance/radius input shows only for offset, fillet and chamfer
+    var needsDist = state.editSub === 'offset' || state.editSub === 'fillet' || state.editSub === 'chamfer';
+    document.getElementById('editDistRow').classList.toggle('hidden', !needsDist);
+    if (needsDist) {
+      document.getElementById('editDistLabel').textContent = t(state.editSub === 'fillet' ? 'editRadiusLabel' : 'editDistLabel');
+    }
   }
   document.getElementById('btnEditMove').addEventListener('click', function () {
     state.editMoveArmed = !state.editMoveArmed;
+    if (state.editMoveArmed) { state.editSub = null; state.editFirst = null; state.editTapPoint = null; }
     updateEditBar();
     showHomeToast(state.editMoveArmed ? t('dragToMove') : t('moveCancelled'));
   });
@@ -2260,6 +2833,139 @@
     hideEditBar();
     render();
   });
+
+  // ---------- DWG edit sub-tools (v1.8.2): Trim / Extend / Offset / Fillet / Chamfer ----------
+  // Session-only, like move/delete. Flow: arm the tool from the edit bar,
+  // then tap the target (already-selected entity counts as the target),
+  // then tap the reference (cutter / boundary / second entity / side).
+  function setEditSub(sub) {
+    if (state.editSub === sub) sub = null; // tapping the active tool disarms it
+    state.editSub = sub;
+    state.editFirst = null;
+    // editTapPoint is deliberately NOT cleared here: it is the tap that
+    // selected the current entity, and trim keeps the side of that tap /
+    // fillet & chamfer use it as the first pick's tap. It is cleared by
+    // hideEditBar (selection cleared) and by finishGeomEdit, and it is
+    // overwritten by handleEditSubTap whenever the tool picks its target
+    // from a tap instead of the pre-selection.
+    state.editMoveArmed = false;
+    if (sub === 'fillet' || sub === 'chamfer') {
+      // a pre-selected entity becomes the first pick
+      if (state.selected) state.editFirst = state.selected;
+    }
+    updateEditBar();
+    if (!sub) return;
+    if (sub === 'trim') showHomeToast(state.selected ? t('editPickCutter') : t('editPickTarget'));
+    else if (sub === 'extend') showHomeToast(state.selected ? t('editPickBoundary') : t('editPickTarget'));
+    else if (sub === 'offset') showHomeToast(state.selected ? t('editPickSide') : t('editPickTarget'));
+    else showHomeToast(state.editFirst ? t('editPickSecond') : t('editPickTarget'));
+  }
+  Object.keys(editSubBtns).forEach(function (sub) {
+    document.getElementById(editSubBtns[sub]).addEventListener('click', function () { setEditSub(sub); });
+  });
+  function isEditableType(g) {
+    return !!g && (g.type === 'line' || g.type === 'polyline' || g.type === 'circle');
+  }
+  function readEditDist() {
+    var inp = document.getElementById('editDistInput');
+    var v = inp ? parseFloat(inp.value) : NaN;
+    if (!isFinite(v) || v <= 0) { showHomeToast(t('editBadDistance')); return null; }
+    state.editDist = v;
+    return v;
+  }
+  function geomFailKey(reason) {
+    return {
+      'no-intersect': 'editNoIntersect', 'no-boundary': 'editNoBoundary',
+      'type': 'editNotSupported', 'closed': 'editNotSupported',
+      'parallel': 'editParallel', 'no-corner': 'editNoCorner',
+      'radius': 'editRadiusTooBig', 'degenerate': 'editNoIntersect',
+      'touching': 'editTouching', 'distance': 'editBadDistance'
+    }[reason] || 'editFailed';
+  }
+  function finishGeomEdit(res, sub) {
+    if (!res || !res.ok) {
+      showHomeToast(t(geomFailKey(res && res.reason)));
+      return;
+    }
+    applyGeomEdit(res);
+    var doneKey = { trim: 'editTrimDone', extend: 'editExtendDone', offset: 'editOffsetDone', fillet: 'editFilletDone', chamfer: 'editChamferDone' }[sub];
+    showHomeToast(t(doneKey));
+    state.selected = null;
+    state.editFirst = null;
+    state.editTapPoint = null;
+    showEditBar(); // keep the tool armed for the next operation
+    render();
+  }
+  function handleEditSubTap(wx, wy) {
+    var sub = state.editSub;
+    if (sub === 'trim' || sub === 'extend') {
+      if (!state.selected) {
+        var e = nearestEntity(wx, wy);
+        if (!e) { showHomeToast(t('editPickTarget')); return; }
+        if (e.type !== 'line' && e.type !== 'polyline') { showHomeToast(t('editNotSupported')); return; }
+        state.selected = e;
+        state.editTapPoint = [wx, wy];
+        showEditBar();
+        showInfo(describeEntity(e));
+        showHomeToast(t(sub === 'trim' ? 'editPickCutter' : 'editPickBoundary'));
+        return;
+      }
+      var ref = nearestEntity(wx, wy);
+      if (!ref || ref === state.selected) {
+        showHomeToast(t(sub === 'trim' ? 'editPickCutter' : 'editPickBoundary'));
+        return;
+      }
+      if (ref.type !== 'line' && ref.type !== 'polyline' && ref.type !== 'circle') {
+        showHomeToast(t('editNotSupported'));
+        return;
+      }
+      var res = sub === 'trim'
+        ? editGeom.trimEntity(state.selected, ref, state.editTapPoint)
+        : editGeom.extendEntity(state.selected, ref, state.editTapPoint);
+      finishGeomEdit(res, sub);
+      return;
+    }
+    if (sub === 'offset') {
+      if (!state.selected) {
+        var e2 = nearestEntity(wx, wy);
+        if (!e2) { showHomeToast(t('editPickTarget')); return; }
+        if (!isEditableType(e2)) { showHomeToast(t('editNotSupported')); return; }
+        state.selected = e2;
+        state.editTapPoint = [wx, wy];
+        showEditBar();
+        showInfo(describeEntity(e2));
+        showHomeToast(t('editPickSide'));
+        return;
+      }
+      var d = readEditDist();
+      if (d === null) return;
+      finishGeomEdit(editGeom.offsetEntity(state.selected, d, [wx, wy]), sub);
+      return;
+    }
+    // fillet / chamfer: two picks (the second may be the same entity —
+    // a polyline corner is filleted/chamfered at its vertex)
+    if (!state.editFirst) {
+      var f = nearestEntity(wx, wy);
+      if (!f) { showHomeToast(t('editPickTarget')); return; }
+      if (f.type !== 'line' && f.type !== 'polyline') { showHomeToast(t('editNotSupported')); return; }
+      state.editFirst = f;
+      state.editTapPoint = [wx, wy];
+      state.selected = f;
+      showEditBar();
+      showInfo(describeEntity(f));
+      showHomeToast(t('editPickSecond'));
+      return;
+    }
+    var f2 = nearestEntity(wx, wy);
+    if (!f2) { showHomeToast(t('editPickSecond')); return; }
+    if (f2.type !== 'line' && f2.type !== 'polyline') { showHomeToast(t('editNotSupported')); return; }
+    var d2 = readEditDist();
+    if (d2 === null) return;
+    var res2 = sub === 'fillet'
+      ? editGeom.filletEntities(state.editFirst, f2, d2, state.editTapPoint, [wx, wy])
+      : editGeom.chamferEntities(state.editFirst, f2, d2, d2, state.editTapPoint, [wx, wy]);
+    finishGeomEdit(res2, sub);
+  }
 
   function closeNoteSheet() {
     noteSheetEl.classList.remove('open');
@@ -2576,6 +3282,9 @@
     state.pendingBox = null;
     state.editMoveArmed = false;
     state.editDrag = null;
+    state.editSub = null;
+    state.editFirst = null;
+    state.editTapPoint = null;
     if (state.tool === 'edit') { state.selected = null; hideEditBar(); }
     closeNoteSheet();
     if (state.recording) stopRecording();
@@ -2703,7 +3412,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.1', code: 37 };
+  var APP_VERSION = { version: '1.8.2', code: 38 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -2773,6 +3482,7 @@
     entityBounds: entityBounds, isTooSmall: isTooSmall, requestRender: requestRender,
     showFileInfo: showFileInfo, closeInfoSheet: closeInfoSheet, buildInfoSheet: buildInfoSheet,
     drawTinyPixels: drawTinyPixels, cssToRgb: cssToRgb, fitView: fitView,
-    setLanguage: setLanguage, applyLanguage: applyLanguage, t: t, settings: settings
+    setLanguage: setLanguage, applyLanguage: applyLanguage, t: t, settings: settings,
+    editGeom: editGeom, setEditSub: setEditSub, applyGeomEdit: applyGeomEdit
   };
 })();
