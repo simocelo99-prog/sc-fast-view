@@ -224,6 +224,38 @@
     return String(s || '').replace(/\\P/g, '\n').replace(/\\[A-Za-z][^;]*;/g, '');
   }
 
+  // Arabic SHX fonts (XARB.SHX, JADID.SHX) store Arabic text as Latin
+  // codes: each code is the Arabic-keyboard position of the ASCII char
+  // (the font draws Arabic glyphs for those codes, so DWG FastView shows
+  // real Arabic while LibreDWG hands us Latin gibberish like "lkh'R
+  // oqvHu"). Decode back to logical-order Arabic so canvas fillText
+  // draws the same words. The two fonts differ on 'u': XARB maps it to
+  // ء ("خضراء"), JADID to ع ("العربية") — both proven from this file.
+  // Only strings made of keyboard codes are decoded, and only for the
+  // two Arabic SHX fonts, so genuine Latin labels are untouched.
+  var ARABIC_SHX = {
+    q: 'ض', w: 'ص', e: 'ث', r: 'ق', t: 'ف', y: 'غ', i: 'ه', o: 'خ', p: 'ح',
+    '[': 'ج', ']': 'د',
+    a: 'ش', s: 'س', d: 'ي', f: 'ب', g: 'ل', h: 'ا', j: 'ت', k: 'ن', l: 'م',
+    ';': 'ك', "'": 'ط',
+    z: 'ئ', x: 'ء', c: 'ؤ', v: 'ر', b: 'لا', n: 'ى', m: 'ة', ',': 'و',
+    '.': 'ز', '/': 'ظ', ' ': ' '
+  };
+  function decodeArabicShx(str, font) {
+    if (!str) return str;
+    var f = String(font || '').toLowerCase();
+    if (f !== 'xarb.shx' && f !== 'jadid.shx') return str;
+    if (!/^[A-Za-z' ,.;:\[\]\/\\\-]+$/.test(str)) return str;
+    if (!/[A-Za-z]/.test(str)) return str;
+    var out = '';
+    for (var i = 0; i < str.length; i++) {
+      var ch = str[i], low = ch.toLowerCase();
+      if (low === 'u') { out += (f === 'jadid.shx') ? 'ع' : 'ء'; continue; }
+      out += (ARABIC_SHX[low] !== undefined) ? ARABIC_SHX[low] : ch;
+    }
+    return out;
+  }
+
   // HATCH: the fill itself is not stored as geometry, but the boundary
   // paths carry the visible shape (a building footprint, a road fill...).
   // Render the boundary as stroked polylines — that is what other viewers
@@ -431,7 +463,7 @@
         return Object.assign(base, {
           type: 'text', x: e.startPoint.x, y: e.startPoint.y,
           h: num(e.textHeight, 1) || 1, rot: rad2deg(num(e.rotation, 0)),
-          str: String(e.text || '')
+          str: decodeArabicShx(String(e.text || ''), ctx.styleFonts[e.styleName])
         });
       }
       case 'MTEXT': {
@@ -439,7 +471,7 @@
         return Object.assign(base, {
           type: 'text', x: e.insertionPoint.x, y: e.insertionPoint.y,
           h: num(e.textHeight, 1) || 1, rot: rad2deg(num(e.rotation, 0)),
-          str: cleanMText(e.text)
+          str: decodeArabicShx(cleanMText(e.text), ctx.styleFonts[e.styleName])
         });
       }
       case 'POINT':
@@ -491,23 +523,25 @@
           }, sx, sy, rotDeg);
           if (t) out.push(t);
         });
-        // block attributes render as text at their own positions
-        (ins.attribs || []).forEach(function (at) {
-          if (!at || !at.text || !at.startPoint) return;
-          var tg = {
-            type: 'text', layer: at.layer || ins.layer || '0',
-            color: colorIndexOf(at), x: at.startPoint.x, y: at.startPoint.y,
-            h: num(at.textHeight, 1) || 1, rot: rad2deg(num(at.rotation, 0)),
-            str: String(at.text)
-          };
-          var t2 = transformGeometry(tg, function (x, y) {
-            var X = x * sx, Y = y * sy;
-            return [ax + X * cos - Y * sin, ay + X * sin + Y * cos];
-          }, sx, sy, rotDeg);
-          if (t2) out.push(t2);
-        });
       }
     }
+    // Block attributes: the wrapper nests the text fields under at.text
+    // (convertTextBase object), so the old guard read at.startPoint
+    // (undefined) and dropped EVERY attribute — that hid the F1/H1D
+    // smart-pole labels. Their position/rotation/height are already in
+    // model (WCS) coordinates in the file, so they are used as-is: the
+    // INSERT transform must NOT be applied (it would move them ~1000
+    // units away). Rendered once, not per array element.
+    (ins.attribs || []).forEach(function (at) {
+      var a = at && at.text;
+      if (!a || !a.text || !a.startPoint) return;
+      out.push({
+        type: 'text', layer: at.layer || ins.layer || '0',
+        color: colorIndexOf(at), x: a.startPoint.x, y: a.startPoint.y,
+        h: num(a.textHeight, 1) || 1, rot: rad2deg(num(a.rotation, 0)),
+        str: decodeArabicShx(String(a.text), ctx.styleFonts[a.styleName])
+      });
+    });
     if (!out.length) return null;
     return {
       type: 'group', layer: ins.layer || '0', color: colorIndexOf(ins),
@@ -545,7 +579,14 @@
       blocks[b.name] = { entities: b.entities || [] };
     });
 
-    var ctx = { blocks: blocks, skipped: {} };
+    // Text styles that use an Arabic SHX font (XARB.SHX / JADID.SHX):
+    // their strings are keyboard-Arabic codes, decoded in mapEntity.
+    var styleFonts = {};
+    var styleEntries = (db.tables && db.tables.STYLE && db.tables.STYLE.entries) || [];
+    styleEntries.forEach(function (st) {
+      if (st && st.name) styleFonts[String(st.name)] = String(st.font || '').toLowerCase();
+    });
+    var ctx = { blocks: blocks, skipped: {}, styleFonts: styleFonts };
     var entities = [];
     // Accumulate the bounds in the same pass that maps the entities —
     // a separate bounds walk over hundreds of thousands of entities

@@ -17,7 +17,7 @@
   var dpr = Math.max(1, window.devicePixelRatio || 1);
 
   // ---------- settings (persisted) ----------
-  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm' };
+  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false };
   try {
     var saved = JSON.parse(localStorage.getItem('scfv-settings') || '{}');
     if (saved.bg) settings.bg = saved.bg;
@@ -29,6 +29,7 @@
     if (typeof saved.lineweight === 'boolean') settings.lineweight = saved.lineweight;
     if (typeof saved.fastRender === 'boolean') settings.fastRender = saved.fastRender;
     if (typeof saved.fitAll === 'boolean') settings.fitAll = saved.fitAll;
+    if (typeof saved.showGiantLoops === 'boolean') settings.showGiantLoops = saved.showGiantLoops;
     if (saved.measureUnit) settings.measureUnit = saved.measureUnit;
   } catch (e) { /* ignore */ }
   function saveSettings() {
@@ -90,16 +91,14 @@
   function gridColor() { return isDarkBg() ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'; }
   function lineWidth() {
     var w = (settings.lineweight ? 2.4 : 1.1) * dpr;
-    // At overview zoom the drawing is dense: 1.1*dpr (~2.9 device px)
-    // swamps the plan — the giant loops read as thick scribble while
-    // DWG FastView draws ~1 device px lines. Cap the width at 1 device
-    // px while zoomed out. The opening view on the 29.18MB file sits at
-    // scale*dpr ≈ 0.52 (portrait) to ≈ 1.02 (landscape), so the cap
-    // must cover up to 1.5 — the 0.3 threshold from the old diagnosis
-    // was calibrated to the old file's 5.7k opening box (0.12–0.22) and
-    // would leave the new opening at 2.9px. Zoomed in past 1.5, full
-    // width returns.
-    if (state.scale * dpr < 1.5) w = Math.min(w, 1);
+    // The drawing is dense: 1.1*dpr (~2.9 device px) swamps the plan —
+    // the giant loops read as thick scribble while DWG FastView draws
+    // ~1 device px lines. Cap the width at 1 device px at every zoom
+    // (v1.7.9: the old cap only covered scale*dpr < 1.5, so zoomed-in
+    // lines were 2.9px and dense detail turned into grey scribble).
+    // A user who explicitly turns on the lineweight setting still gets
+    // thick lines (2.4*dpr, uncapped — their choice).
+    if (!settings.lineweight) w = Math.min(w, 1);
     return w;
   }
 
@@ -428,13 +427,17 @@
   // line. At the opening zoom dozens of them stack into the scribbled
   // web DWG FastView's clean plan does not show, while the roads and
   // villa rows are drawn by shorter polylines (no open polyline on a
-  // non-corridor layer exceeds 1000 units in this window). Only at
-  // overview zooms (scale*dpr < 1.5): zoomed in, the same outlines are
-  // real geometry the user is inspecting, so they are drawn.
-  // Overview detail filter: at the opening zoom (scale*dpr < 1.5) skip
-  // big loops whose outline reads as a scribble, per layer family.
-  // Everything returns when the user zooms in (scale*dpr >= 1.5), so
-  // no geometry is lost — this only declutters the overview.
+  // non-corridor layer exceeds 1000 units in this window).
+  // v1.7.8 applied this only at overview zooms (scale*dpr < 1.5) and
+  // drew everything on zoom-in — but the web is scale-invariant: the
+  // same site-scale loops cross ANY viewport at ANY zoom (proven by
+  // the s=6.0 render, still a web), so the filter applies at every
+  // zoom (v1.7.9). The long fibre routes are the same polylines as
+  // the web, so they stay hidden too — Settings has an "إظهار الخطوط
+  // الطويلة" toggle (showGiantLoops, default off) that brings them
+  // back when tracing a route to its cabinet.
+  // Overview detail filter: skip big loops whose outline reads as a
+  // scribble, per layer family.
   // Thresholds were measured on the 29.18 MB Cabinet file (v1.7.8):
   //  - 50 on the landscape/parking "arc" layers: 59 leaves >= 50u
   //    (zero 1347u, parking prototype surface 790u, c.l 769u,
@@ -456,7 +459,7 @@
   }
   function isGiantLoop(g) {
     if (!g || (g.type !== 'polyline' && g.type !== 'line')) return false;
-    if (state.scale * dpr >= 1.5) return false;
+    if (settings.showGiantLoops) return false;
     var b = entityBounds(g);
     if (!b) return false;
     var maxDim = Math.max(b.maxX - b.minX, b.maxY - b.minY);
@@ -2560,6 +2563,7 @@
     document.getElementById('optLineweight').checked = settings.lineweight;
     document.getElementById('optFastRender').checked = settings.fastRender;
     document.getElementById('optFitAll').checked = settings.fitAll;
+    document.getElementById('optShowGiantLoops').checked = settings.showGiantLoops;
     document.getElementById('versionLabel').textContent = 'الإصدار الحالي: ' + APP_VERSION.version;
   }
   document.querySelectorAll('#bgChoices .bg-choice').forEach(function (b) {
@@ -2587,6 +2591,11 @@
     saveSettings();
     if (state.doc) fitView('full');
   });
+  document.getElementById('optShowGiantLoops').addEventListener('change', function (ev) {
+    settings.showGiantLoops = ev.target.checked;
+    saveSettings();
+    render();
+  });
   document.getElementById('btnTheme').addEventListener('click', function () {
     settings.bg = settings.bg === 'black' ? 'white' : settings.bg === 'white' ? 'beige' : 'black';
     settings.bgChosen = true;
@@ -2600,7 +2609,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.7.8', code: 34 };
+  var APP_VERSION = { version: '1.7.9', code: 35 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
 
