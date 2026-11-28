@@ -269,14 +269,57 @@
     homeToastTimer = setTimeout(function () { homeToast.style.display = 'none'; }, 4500);
   }
 
-  // Full-screen loading overlay while a DWG opens. A big DWG takes real
-  // time to parse (the engine converts every object), so the user must see
-  // that the app is working — not a home screen with a small toast.
+  // Full-screen loading overlay while a file opens — a professional
+  // determinate progress bar (v1.8.3), not a spinner. The bar only
+  // ever shows work that REALLY finished: file bytes read, engine
+  // ready, DWG analysis done, elements converted, view fitted, first
+  // frame drawn. During the DWG analysis stage (LibreDWG convertEx,
+  // one synchronous call with no internal progress) the bar holds at
+  // its milestone and the shimmer sweep shows the app is alive — it
+  // never creeps forward on a timer and never hits 100% before the
+  // first frame is on screen.
+  function setLoadingProgress(pct, stageKey, sub) {
+    pct = Math.max(0, Math.min(100, pct || 0));
+    var fill = document.getElementById('loadingFill');
+    var pctEl = document.getElementById('loadingPct');
+    var stageEl = document.getElementById('loadingStage');
+    if (fill) { fill.style.width = pct + '%'; fill.classList.toggle('done', pct >= 100); }
+    if (pctEl) pctEl.textContent = Math.round(pct) + '%';
+    if (stageKey && stageEl) stageEl.textContent = t(stageKey);
+    if (sub !== undefined) { var s = document.getElementById('loadingSub'); if (s) s.textContent = sub; }
+  }
+  // DWG.open progress events -> bar positions. Read is 0-10, engine
+  // 15, analysis holds at 15 until convertEx returns (40), mapping
+  // 40-80 by real chunk progress, view 88, first frame 100.
+  function dwgProgress(ev) {
+    if (!ev) return;
+    if (ev.stage === 'engine') setLoadingProgress(15, 'loadStageEngine');
+    else if (ev.stage === 'parse') setLoadingProgress(15, 'loadStageParse');
+    else if (ev.stage === 'parsed') setLoadingProgress(40, 'loadStageMap');
+    else if (ev.stage === 'map') setLoadingProgress(40 + 40 * (ev.done / Math.max(1, ev.total)), 'loadStageMap');
+    else if (ev.stage === 'mapped') setLoadingProgress(80, 'loadStageView', t('loadElements', { n: (ev.total || 0).toLocaleString('en-US') }));
+  }
+  // Show 100% only after the first frame was really drawn (renderSeq
+  // advanced past the value captured before fitView). If the viewer
+  // was not laid out yet, fitView retries on its own — keep waiting
+  // for its frame (max ~2s), then hide the overlay anyway so the user
+  // is never trapped behind it.
+  function finishLoading(seq0, tries) {
+    if (renderSeq > seq0) {
+      setLoadingProgress(100, 'loadStageDone');
+      setTimeout(hideLoading, 350);
+    } else if ((tries || 0) < 20) {
+      setTimeout(function () { finishLoading(seq0, (tries || 0) + 1); }, 100);
+    } else {
+      hideLoading();
+    }
+  }
   function showLoading(name, size) {
     document.getElementById('loadingTitle').textContent = t('loadingOpen', { name: name || t('fileWord') });
     var sub = size ? fmtSize(size) : '';
     if (size && size > 10 * 1048576) sub += t('loadingBig');
     document.getElementById('loadingSub').textContent = sub;
+    setLoadingProgress(0, 'loadStageRead');
     document.getElementById('loadingOverlay').classList.remove('hidden');
   }
   function hideLoading() {
@@ -1032,6 +1075,10 @@
     });
   }
 
+  // Frames actually drawn (not queued): the loading overlay waits for
+  // this to advance past its captured value, so 100% means a frame
+  // really landed — never just "the doc is open".
+  var renderSeq = 0;
   function render() {
     var r = canvas.parentElement.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return;
@@ -1050,6 +1097,7 @@
       if (isFinite(state.scale) && state.scale > 0) return;
     }
     colorCache = {};
+    renderSeq++;
     ctx.fillStyle = bgColor();
     ctx.fillRect(0, 0, r.width * dpr, r.height * dpr);
     drawGrid();
@@ -1097,6 +1145,10 @@
     state.fileSize = opts.size || 0;
     // Cache every entity's bounds once (cheap math, one pass) so per-frame
     // culling and the sub-pixel skip are O(1) instead of re-scanning points.
+    // For DWG files the boxes already come precomputed from dwg.js (the
+    // mapping pass stores g._box), so this loop is cache hits only — the
+    // old cold walk over 2.6M leaves is gone. DXF docs and test docs
+    // still need it, so the loop stays.
     (doc.entities || []).forEach(function (g) { entityBounds(g); });
     state.hiddenLayers = {};
     // DWG FastView does not draw frozen/off layers (Axes, V-NODE,
@@ -1150,15 +1202,20 @@
     document.getElementById('drawPalette').classList.add('hidden');
     document.getElementById('annotateBar').classList.add('hidden');
     updateFileNameEl();
-    buildLayersPanel();
+    // The layers panel (280 rows of DOM on the Cabinet file) is built
+    // lazily the first time the user opens it, not on the open critical
+    // path — the layer state itself (hiddenLayers) is already applied
+    // above; only the panel DOM is deferred.
+    layersPanelDirty = true;
     searchIndex = null; // built lazily on the first search, not at open time
     closeSearchSheet();
     showScreen('viewer');
-    hideLoading();
     loadMarkups(name);
     requestAnimationFrame(function () {
+      var seq0 = renderSeq;
       resize();
       fitView('open');
+      finishLoading(seq0, 0);
       if (opts.save !== false) {
         // Save the file to the library after the viewer is interactive,
         // so a big (multi-MB) write does not stall the first view.
@@ -1170,21 +1227,32 @@
 
   function loadDXF(text, name, opts) {
     opts = opts || {};
-    try {
-      var doc = DXF.parse(text);
-      loadDoc(doc, name, { save: opts.save, size: opts.size || text.length, saveData: text, isDwg: false });
-    } catch (err) {
-      showHomeToast(t('notDxf'));
-    }
+    showLoading(name, opts.size || text.length);
+    setLoadingProgress(15, 'loadStageParse');
+    // Let the loading overlay paint before the parse blocks the thread.
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        try {
+          var doc = DXF.parse(text);
+          setLoadingProgress(80, 'loadStageView');
+          loadDoc(doc, name, { save: opts.save, size: opts.size || text.length, saveData: text, isDwg: false });
+        } catch (err) {
+          hideLoading();
+          showHomeToast(t('notDxf'));
+        }
+      }, 30);
+    });
   }
 
   function loadDWG(arrayBuffer, name, opts) {
     opts = opts || {};
     showLoading(name, opts.size || arrayBuffer.byteLength);
+    setLoadingProgress(10, 'loadStageEngine');
     // Let the loading overlay paint before the heavy parse blocks the thread.
     requestAnimationFrame(function () {
       setTimeout(function () {
-        DWG.open(arrayBuffer).then(function (doc) {
+        DWG.open(arrayBuffer, dwgProgress).then(function (doc) {
+          setLoadingProgress(88, 'loadStageView');
           loadDoc(doc, name, { save: opts.save, size: opts.size || arrayBuffer.byteLength, saveData: arrayBuffer, isDwg: true });
           if (doc.dwgStats && doc.dwgStats.skipped && Object.keys(doc.dwgStats.skipped).length) {
             showInfo(t('openedPartial', { name: name }));
@@ -1213,7 +1281,13 @@
 
   function handlePickedFile(f) {
     if (!f) return;
+    // Real read progress: the bar moves 0-10% while the file bytes
+    // stream in, then loadDWG/loadDXF take over from 10%.
+    showLoading(f.name, f.size);
     var reader = new FileReader();
+    reader.onprogress = function (ev) {
+      if (ev.lengthComputable && ev.total) setLoadingProgress(ev.loaded / ev.total * 10, 'loadStageRead');
+    };
     if (/\.dwg$/i.test(f.name)) {
       reader.onload = function () { loadDWG(reader.result, f.name, { size: f.size }); };
       reader.readAsArrayBuffer(f);
@@ -1515,7 +1589,12 @@
     return out;
   }
 
+  // The layers panel DOM is built lazily (v1.8.3): loadDoc only marks
+  // it dirty; the rows are built the first time the user opens the
+  // panel, so 280 rows of DOM stay off the open critical path.
+  var layersPanelDirty = false;
   function buildLayersPanel() {
+    layersPanelDirty = false;
     layersList.innerHTML = '';
     if (!state.doc) return;
     state.doc.layers.forEach(function (layer) {
@@ -2144,6 +2223,7 @@
   });
   document.getElementById('btnLayers').addEventListener('click', function () {
     if (!state.doc) { showInfo(t('openFirstLayers')); return; }
+    if (layersPanelDirty) buildLayersPanel();
     layersSheet.classList.toggle('open');
   });
   document.getElementById('btnCloseLayers').addEventListener('click', function () {
@@ -3412,7 +3492,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.2', code: 38 };
+  var APP_VERSION = { version: '1.8.3', code: 39 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -3478,11 +3558,12 @@
     loadDoc: loadDoc, render: render, saveMarkups: saveMarkups, loadMarkups: loadMarkups,
     togglePlayback: togglePlayback, openImageViewer: openImageViewer,
     startRecordingAt: startRecordingAt, setMeasureUnit: setMeasureUnit,
-    checkIntentFile: checkIntentFile, loadDWG: loadDWG, ensureSearchIndex: ensureSearchIndex,
+    checkIntentFile: checkIntentFile, loadDWG: loadDWG, loadDXF: loadDXF, ensureSearchIndex: ensureSearchIndex,
     entityBounds: entityBounds, isTooSmall: isTooSmall, requestRender: requestRender,
     showFileInfo: showFileInfo, closeInfoSheet: closeInfoSheet, buildInfoSheet: buildInfoSheet,
     drawTinyPixels: drawTinyPixels, cssToRgb: cssToRgb, fitView: fitView,
     setLanguage: setLanguage, applyLanguage: applyLanguage, t: t, settings: settings,
+    isLayersPanelDirty: function () { return layersPanelDirty; },
     editGeom: editGeom, setEditSub: setEditSub, applyGeomEdit: applyGeomEdit
   };
 })();

@@ -327,8 +327,11 @@
 <input type="file" id="audioInput" accept="audio/*" hidden>
 <div class="loading-overlay hidden" id="loadingOverlay">
   <div class="loading-card">
-    <div class="loading-spinner"></div>
+    <img class="loading-logo" id="loadingLogo" src="assets/app-icon.png" alt="">
     <div class="loading-title" id="loadingTitle" data-i18n="loadingTitleDefault">جارٍ فتح الملف…</div>
+    <div class="loading-stage" id="loadingStage"></div>
+    <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
+    <div class="loading-pct" id="loadingPct">0%</div>
     <div class="loading-sub" id="loadingSub"></div>
   </div>
 </div>

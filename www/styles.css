@@ -553,15 +553,20 @@ button { font-family: inherit; }
   display: flex; align-items: center; justify-content: center;
 }
 .loading-overlay.hidden { display: none; }
-.loading-card { text-align: center; color: #fff; padding: 24px; max-width: 86vw; }
-.loading-spinner {
-  width: 52px; height: 52px; margin: 0 auto 18px;
-  border: 4px solid rgba(255,255,255,.2); border-top-color: #4F46E5;
-  border-radius: 50%; animation: spin 0.9s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
-.loading-title { font-size: 17px; font-weight: 800; margin-bottom: 6px; }
-.loading-sub { font-size: 13.5px; color: #CBD5E1; line-height: 1.6; }
+.loading-card { text-align: center; color: #fff; padding: 28px 24px; width: 340px; max-width: 86vw; }
+.loading-logo { width: 72px; height: 72px; border-radius: 18px; margin: 0 auto 16px; display: block; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+.loading-title { font-size: 17px; font-weight: 800; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loading-stage { font-size: 13.5px; color: #A5B4FC; margin-bottom: 14px; min-height: 20px; }
+.loading-bar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.14); overflow: hidden; }
+.loading-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #4F46E5, #7C3AED, #06B6D4); transition: width .25s ease; position: relative; overflow: hidden; }
+/* Shimmer sweep inside the filled part: it shows the app is alive
+   during a stage that reports no inner progress (the DWG analysis
+   step) — the bar itself only ever moves on real milestones. */
+.loading-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,.45) 50%, transparent 80%); animation: loadShimmer 1.4s linear infinite; }
+.loading-fill.done::after { display: none; }
+@keyframes loadShimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.loading-pct { font-size: 26px; font-weight: 800; margin: 10px 0 2px; font-variant-numeric: tabular-nums; }
+.loading-sub { font-size: 13px; color: #CBD5E1; line-height: 1.6; min-height: 20px; }
 
 /* ---------- LTR layout (English / Français, v1.8.1) ----------
    Most layout is flexbox and flips automatically with dir=ltr. These

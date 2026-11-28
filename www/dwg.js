@@ -549,7 +549,7 @@
     };
   }
 
-  function mapDatabase(db, stats) {
+  async function mapDatabase(db, stats, prog) {
     var layers = [];
     var layerMap = {};
     var layerEntries = (db.tables && db.tables.LAYER && db.tables.LAYER.entries) || [];
@@ -599,19 +599,79 @@
       if (x > bmaxX) bmaxX = x;
       if (y > bmaxY) bmaxY = y;
     }
+    // Walk a mapped entity once: accumulate the document bounds (bpt)
+    // AND store the per-entity bounds box (g._box) the viewer caches
+    // for culling. The box uses the same math as app.js entityBounds
+    // (a text counts as a point, so what isTooSmall/culling decide
+    // never changes); doing it here removes the second full walk over
+    // millions of leaves that loadDoc used to do after every open
+    // (2.6s on the 29MB Cabinet file, measured). Plain for-loops, no
+    // closures per node: a closure per leaf would cost seconds on a
+    // 2.6M-leaf file.
     function bwalk(g) {
-      if (!g) return;
-      if (g.type === 'line') { bpt(g.x1, g.y1); bpt(g.x2, g.y2); }
-      else if (g.type === 'polyline') g.points.forEach(function (p) { bpt(p[0], p[1]); });
-      else if (g.type === 'circle') { bpt(g.cx - g.r, g.cy - g.r); bpt(g.cx + g.r, g.cy + g.r); }
-      else if (g.type === 'text') { bpt(g.x, g.y); bpt(g.x + g.str.length * g.h * 0.6, g.y + g.h); }
-      else if (g.type === 'point') bpt(g.x, g.y);
-      else if (g.type === 'group') g.items.forEach(bwalk);
+      if (!g) return null;
+      var b = null, i, p, ib;
+      if (g.type === 'line') {
+        bpt(g.x1, g.y1); bpt(g.x2, g.y2);
+        b = { minX: Math.min(g.x1, g.x2), maxX: Math.max(g.x1, g.x2), minY: Math.min(g.y1, g.y2), maxY: Math.max(g.y1, g.y2) };
+      }
+      else if (g.type === 'polyline') {
+        for (i = 0; i < g.points.length; i++) {
+          p = g.points[i];
+          bpt(p[0], p[1]);
+          if (!b) b = { minX: p[0], maxX: p[0], minY: p[1], maxY: p[1] };
+          else {
+            if (p[0] < b.minX) b.minX = p[0];
+            if (p[0] > b.maxX) b.maxX = p[0];
+            if (p[1] < b.minY) b.minY = p[1];
+            if (p[1] > b.maxY) b.maxY = p[1];
+          }
+        }
+      }
+      else if (g.type === 'circle') {
+        bpt(g.cx - g.r, g.cy - g.r); bpt(g.cx + g.r, g.cy + g.r);
+        b = { minX: g.cx - g.r, maxX: g.cx + g.r, minY: g.cy - g.r, maxY: g.cy + g.r };
+      }
+      else if (g.type === 'text') {
+        bpt(g.x, g.y); bpt(g.x + g.str.length * g.h * 0.6, g.y + g.h);
+        b = { minX: g.x, maxX: g.x, minY: g.y, maxY: g.y };
+      }
+      else if (g.type === 'point') { bpt(g.x, g.y); b = { minX: g.x, maxX: g.x, minY: g.y, maxY: g.y }; }
+      else if (g.type === 'group') {
+        for (i = 0; i < g.items.length; i++) {
+          ib = bwalk(g.items[i]);
+          if (ib) {
+            if (!b) b = { minX: ib.minX, maxX: ib.maxX, minY: ib.minY, maxY: ib.maxY };
+            else {
+              if (ib.minX < b.minX) b.minX = ib.minX;
+              if (ib.maxX > b.maxX) b.maxX = ib.maxX;
+              if (ib.minY < b.minY) b.minY = ib.minY;
+              if (ib.maxY > b.maxY) b.maxY = ib.maxY;
+            }
+          }
+        }
+      }
+      if (b) g._box = b;
+      return b;
     }
-    (db.entities || []).forEach(function (e) {
-      var g = mapEntity(e, ctx, 0, []);
-      if (g) { entities.push(g); bwalk(g); }
-    });
+    // Map in chunks and yield between them, so the progress bar can
+    // paint and the UI stays alive while a huge file converts (one
+    // synchronous pass over 3,730 top-level entities would freeze the
+    // screen for seconds). ~40 chunks whatever the file size: a chunk
+    // is at most ~1/40th of the file, so the bar moves steadily.
+    var allEntities = db.entities || [];
+    var totalEntities = allEntities.length;
+    var chunkSize = Math.max(100, Math.ceil(totalEntities / 40));
+    for (var ci = 0; ci < totalEntities; ci += chunkSize) {
+      var cend = Math.min(totalEntities, ci + chunkSize);
+      for (var cj = ci; cj < cend; cj++) {
+        var g = mapEntity(allEntities[cj], ctx, 0, []);
+        if (g) { entities.push(g); bwalk(g); }
+      }
+      if (prog) prog('map', cend, totalEntities);
+      if (cend < totalEntities) await new Promise(function (r) { setTimeout(r, 0); });
+    }
+    if (prog) prog('mapped', totalEntities, totalEntities);
     var bounds = (!isFinite(bminX))
       ? { minX: -10, minY: -10, maxX: 10, maxY: 10 }
       : { minX: bminX, minY: bminY, maxX: bmaxX, maxY: bmaxY };
@@ -651,9 +711,21 @@
     return doc;
   }
 
-  function open(arrayBuffer) {
+  // onProgress (optional): called with {stage, done, total} at real
+  // stage boundaries — 'engine' (engine ready), 'parse' (LibreDWG
+  // convertEx starts), 'parsed' (convertEx done), 'map' (per chunk,
+  // done/total top-level entities), 'mapped' (all entities converted).
+  // convertEx is one synchronous WASM call with no internal progress,
+  // so no event fires inside it — the bar honestly holds at its
+  // milestone during that stage instead of faking movement.
+  function open(arrayBuffer, onProgress) {
     if (!arrayBuffer || !(arrayBuffer instanceof ArrayBuffer)) {
       return Promise.reject(new Error('DWG.open needs an ArrayBuffer'));
+    }
+    function prog(stage, done, total) {
+      if (typeof onProgress === 'function') {
+        try { onProgress({ stage: stage, done: done || 0, total: total || 0 }); } catch (e) { /* ignore */ }
+      }
     }
     // DWG magic: every version since R11 starts with "AC1" + 3 digits
     // (AC1009 = R11/R12, AC1015 = R2000, AC1021 = R2004, AC1024 = R2010,
@@ -667,11 +739,14 @@
       return Promise.reject(new Error('الملف ده مش DWG — تأكد إن الملف سليم'));
     }
     return loadLib().then(function (lib) {
+      prog('engine');
       var ptr = lib.dwg_read_data(arrayBuffer, FileTypeDWG);
       if (!ptr) throw new Error('ملف DWG غير صالح أو تالف');
       try {
+        prog('parse');
         var res = lib.convertEx(ptr);
-        return mapDatabase(res.database, res.stats);
+        prog('parsed');
+        return mapDatabase(res.database, res.stats, prog);
       } finally {
         lib.dwg_free(ptr);
       }
