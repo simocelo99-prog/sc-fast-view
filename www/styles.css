@@ -344,6 +344,8 @@ button { font-family: inherit; }
   flex: 0 0 auto; padding: 10px 16px; border: none; border-radius: 999px;
   background: #EEF0FF; color: #4F46E5; font-size: 14px; font-weight: 800; cursor: pointer;
 }
+.about-mail { color: #4F46E5; font-weight: 700; text-decoration: none; direction: ltr; unicode-bidi: embed; }
+.about-mail:active { text-decoration: underline; }
 
 /* ---------- شريط أدوات احترافي (ملاحظة / رسم / تعديل / طبقات / قياس / بُعد) ---------- */
 .icon-btn:disabled { opacity: .35; }
