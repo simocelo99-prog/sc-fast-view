@@ -229,6 +229,8 @@ button { font-family: inherit; }
   box-shadow: 0 -8px 30px rgba(0,0,0,.45);
 }
 .layers-sheet.open { transform: translateY(0); }
+.report-actions { display: flex; gap: 8px; margin-top: 12px; }
+.report-actions .big-btn { flex: 1; margin-bottom: 0; padding: 13px 8px; font-size: 15px; }
 .sheet-handle {
   width: 44px; height: 5px; border-radius: 999px;
   background: rgba(255,255,255,.25); margin: 2px auto 10px;

@@ -119,7 +119,7 @@
     // measure / dimension / cable-measure hint line
     if (state.tool === 'measure' && !state.measurePts.length) measureLabel.textContent = t('tapFirstPoint');
     else if (state.tool === 'measure' && state.measurePts.length >= 2) measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
-    else if (state.tool === 'cablemeasure' && !state.cableMeasured.length) measureLabel.textContent = t('tapCable');
+    else if (state.tool === 'cablemeasure' && !state.cableReport.length) measureLabel.textContent = t('tapCable');
     else if (state.tool === 'cablemeasure') measureLabel.textContent = cableTotalLabel();
     else if (state.tool === 'dimension' && state.dimPending) measureLabel.textContent = t('tapSecondDim');
     else if (state.tool === 'annotate') measureLabel.textContent = t('hint' + state.annotateSub.charAt(0).toUpperCase() + state.annotateSub.slice(1));
@@ -152,6 +152,10 @@
     cableMeasured: [], // entities tapped by the cable-measure tool (v1.8.6)
     cableTotal: 0,
     cableLastAci: null, // effective ACI of the last tapped cable (v1.8.7)
+    cableReport: [], // v1.8.9: durable per-file list of measured cables —
+    // plain { len, aci } entries (NOT entity refs, so it survives tool
+    // switches and app restarts). cableTotal is the sum of this list;
+    // cableMeasured is only the session's highlight refs.
     cablePreview: null, // v1.8.8: { g, x, y, vertex, d } — the candidate
     // cable under the finger, shown BEFORE it counts. null when the
     // finger is up or no cable is within snap range. Never counted.
@@ -1511,8 +1515,10 @@
     state.measurePts = [];
     state.measureTotal = 0;
     state.cableMeasured = [];
-    state.cableTotal = 0;
-    state.cableLastAci = null;
+    // v1.8.9: the new file's own saved report (lengths + types) loads
+    // here — the total comes back with it; the highlight refs do not
+    // (they belong to the previous document's entities).
+    loadCableReport(state.fileName);
     clearCablePreview();
     state.selected = null;
     // fresh markup state for the new file (saved markups load below)
@@ -2057,6 +2063,71 @@
     if (infoSheetEl) infoSheetEl.classList.remove('open');
   }
 
+  // ---------- measurement report sheet (v1.8.9) ----------
+  // The cable-measure taps, in tap order: length + type from the
+  // cable's colour, with the running total at the bottom. Share sends
+  // the plain-text report through the Android share sheet (WhatsApp,
+  // …) — no fixed number, the user picks the recipient. Copy to
+  // clipboard is the fallback when the share sheet is unavailable.
+  var reportSheetEl = document.getElementById('reportSheet');
+  var reportListEl = document.getElementById('reportList');
+  var reportTotalEl = document.getElementById('reportTotal');
+  function buildReportSheet() {
+    if (!reportListEl || !reportTotalEl) return;
+    var html = '';
+    if (!state.cableReport.length) {
+      html += '<div class="info-row"><span class="info-k">' + escapeHtml(t('reportEmpty')) + '</span></div>';
+    } else {
+      state.cableReport.forEach(function (e, i) {
+        var type = cableTypeLabel(e.aci);
+        var label = (i + 1) + '.' + (type ? ' ' + type : '');
+        html += '<div class="info-row"><span class="info-k">' + escapeHtml(label) + '</span>' +
+          '<span class="info-v">' + escapeHtml(fmtDist(e.len)) + '</span></div>';
+      });
+    }
+    reportListEl.innerHTML = html;
+    reportTotalEl.innerHTML = '<div class="info-row"><span class="info-k">' + escapeHtml(t('reportTotal')) + '</span>' +
+      '<span class="info-v">' + escapeHtml(fmtDist(state.cableTotal)) + '</span></div>';
+  }
+  function openReportSheet() {
+    if (!state.doc) { showInfo(t('openFirstCable')); return; }
+    closeSearchSheet();
+    layersSheet.classList.remove('open');
+    buildReportSheet();
+    if (reportSheetEl) reportSheetEl.classList.add('open');
+  }
+  function closeReportSheet() {
+    if (reportSheetEl) reportSheetEl.classList.remove('open');
+  }
+  function buildReportText() {
+    var lines = [];
+    lines.push(t('reportShareTitle', { file: state.fileName || '' }));
+    lines.push(new Date().toLocaleDateString());
+    state.cableReport.forEach(function (e, i) {
+      var type = cableTypeLabel(e.aci);
+      lines.push((i + 1) + '. ' + (type ? type + ' — ' : '') + fmtDist(e.len));
+    });
+    lines.push(t('reportShareTotal', { d: fmtDist(state.cableTotal) }));
+    return lines.join('\n');
+  }
+  function shareCableReport() {
+    if (!state.cableReport.length) { showInfo(t('reportEmpty')); return; }
+    var text = buildReportText();
+    var nav = (typeof navigator !== 'undefined') ? navigator : null;
+    if (nav && typeof nav.share === 'function') {
+      try {
+        var p = nav.share({ text: text });
+        if (p && typeof p.catch === 'function') p.catch(function () { /* user cancelled */ });
+        return;
+      } catch (e) { /* fall through to clipboard */ }
+    }
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+      nav.clipboard.writeText(text).then(function () { showInfo(t('reportCopied')); }, function () { showInfo(text); });
+      return;
+    }
+    showInfo(text);
+  }
+
   // ---------- بحث داخل الرسمة (نصوص + طبقات) ----------
   var searchIndex = null; // { texts: [{str,x,y,layer}], layers: [{name,count,box}] }
   var searchSheetEl = document.getElementById('searchSheet');
@@ -2239,9 +2310,58 @@
   // cable when it is fibre (red) — the label follows the tap, it does
   // not claim the whole total is fibre when mixed cables were tapped.
   function cableTotalLabel() {
-    var vars = { d: fmtDist(state.cableTotal), n: state.cableMeasured.length };
+    var vars = { d: fmtDist(state.cableTotal), n: state.cableReport.length };
     if (state.cableLastAci === FIBER_ACI) return t('cableTotalFiber', vars);
     return t('cableTotal', vars);
+  }
+
+  // ---------- measurement report (v1.8.9) ----------
+  // Every cable the cable-measure tool counts is appended to the report
+  // (length + type from its colour) and the list is saved per file in
+  // localStorage, so it survives closing the app. The point-to-point
+  // measure tool never touches it — cable tool only. Clear (the toolbar
+  // 🗑️ and the report sheet's مسح) empties the list AND the total:
+  // they are the same data. Switching tools clears only the indigo
+  // highlight refs (session-only), never the report.
+  function cableReportKey(name) { return 'scfv-cable-report:' + (name || ''); }
+  function cableReportTotal() {
+    var s = 0;
+    state.cableReport.forEach(function (e) { s += e.len; });
+    return s;
+  }
+  function saveCableReport() {
+    if (!state.fileName) return;
+    try { localStorage.setItem(cableReportKey(state.fileName), JSON.stringify(state.cableReport)); } catch (e) { /* ignore */ }
+  }
+  function loadCableReport(name) {
+    state.cableReport = [];
+    if (name) {
+      try {
+        var arr = JSON.parse(localStorage.getItem(cableReportKey(name)) || 'null');
+        if (Array.isArray(arr)) {
+          state.cableReport = arr.filter(function (e) { return e && typeof e.len === 'number' && e.len > 0; })
+            .map(function (e) { return { len: e.len, aci: (typeof e.aci === 'number' ? e.aci : 256) }; });
+        }
+      } catch (e) { state.cableReport = []; }
+    }
+    state.cableTotal = cableReportTotal();
+    state.cableLastAci = state.cableReport.length ? state.cableReport[state.cableReport.length - 1].aci : null;
+  }
+  function clearCableReport() {
+    state.cableReport = [];
+    state.cableMeasured = [];
+    state.cableTotal = 0;
+    state.cableLastAci = null;
+    clearCablePreview();
+    saveCableReport();
+  }
+  // Type name for one report entry, from its colour: red is fibre,
+  // the configured UTP colour is UTP, anything else has no type —
+  // just the length. Never guessed from the route.
+  function cableTypeLabel(aci) {
+    if (aci === FIBER_ACI) return t('reportFiber');
+    if (aci === (settings.utpColor || UTP_DEFAULT_ACI)) return t('reportUtp');
+    return '';
   }
 
   function entityLength(g) {
@@ -2324,6 +2444,9 @@
       state.cableMeasured.push(hit);
       state.cableTotal += clen;
       state.cableLastAci = effectiveAci(hit);
+      // v1.8.9: the same tap feeds the durable report (and its total)
+      state.cableReport.push({ len: clen, aci: state.cableLastAci });
+      saveCableReport();
       measureLabel.textContent = cableTotalLabel();
       render();
       return;
@@ -2783,6 +2906,16 @@
   });
   document.getElementById('btnCloseSearch').addEventListener('click', closeSearchSheet);
   document.getElementById('btnCloseInfo').addEventListener('click', closeInfoSheet);
+  document.getElementById('btnCloseReport').addEventListener('click', closeReportSheet);
+  document.getElementById('btnCableReport').addEventListener('click', openReportSheet);
+  document.getElementById('btnShareReport').addEventListener('click', shareCableReport);
+  document.getElementById('btnClearReport').addEventListener('click', function () {
+    clearCableReport();
+    buildReportSheet();
+    measureLabel.textContent = t('tapCable');
+    showInfo(t('reportCleared'));
+    render();
+  });
   searchInputViewerEl.addEventListener('input', function () { runSearch(searchInputViewerEl.value); });
   document.getElementById('btnClearSearchViewer').addEventListener('click', function () {
     searchInputViewerEl.value = '';
@@ -2834,10 +2967,8 @@
   });
   document.getElementById('btnClearMeasure').addEventListener('click', function () {
     if (state.tool === 'cablemeasure') {
-      state.cableMeasured = [];
-      state.cableTotal = 0;
-      state.cableLastAci = null;
-      clearCablePreview();
+      // v1.8.9: clear empties the report list AND the total — same data
+      clearCableReport();
       measureLabel.textContent = t('tapCable');
     } else {
       state.measurePts = [];
@@ -3961,13 +4092,14 @@
   // function, and a parameter named `t` would shadow it.
   function setTool(tool) {
     if (tool === state.tool) tool = null;
-    // clear the previous tool's transient state
+    // clear the previous tool's transient state — v1.8.9: switching
+    // tools clears only the cable HIGHLIGHT refs (session-only). The
+    // report list and its total survive: they are per-file data, and
+    // wiping them on a tool switch would defeat the report.
     state.measureMode = false;
     state.measurePts = [];
     state.measureTotal = 0;
     state.cableMeasured = [];
-    state.cableTotal = 0;
-    state.cableLastAci = null;
     clearCablePreview();
     measureLabel.textContent = '';
     state.dimPending = null;
@@ -3988,7 +4120,8 @@
       measureLabel.textContent = t('tapFirstPoint');
     }
     if (tool === 'cablemeasure') {
-      measureLabel.textContent = t('tapCable');
+      // v1.8.9: coming back to the tool shows the report total again
+      measureLabel.textContent = state.cableReport.length ? cableTotalLabel() : t('tapCable');
     }
     if (tool === 'annotate') {
       document.getElementById('annotateBar').classList.remove('hidden');
@@ -4006,6 +4139,7 @@
     document.getElementById('btnDimension').classList.toggle('active', tool === 'dimension');
     updateDrawPalette();
     document.getElementById('btnClearMeasure').classList.toggle('hidden', tool !== 'measure' && tool !== 'cablemeasure');
+    document.getElementById('btnCableReport').classList.toggle('hidden', tool !== 'cablemeasure');
     render();
   }
 
@@ -4135,7 +4269,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.8', code: 44 };
+  var APP_VERSION = { version: '1.8.9', code: 45 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4243,6 +4377,7 @@
     else if (action === 'settings') showScreen('settings');
     else if (action === 'about') { showScreen('settings'); scrollSettingsTo('groupAbout'); }
     else if (action === 'language') { showScreen('settings'); scrollSettingsTo('groupLanguage'); }
+    else if (action === 'report') { showScreen('viewer'); openReportSheet(); }
     else if (action === 'update') checkForUpdates(true);
   }
   if (typeof document.querySelectorAll === 'function') {
@@ -4288,6 +4423,11 @@
     nearestCable: nearestCable, cableLength: cableLength,
     nearestCablePoint: nearestCablePoint, closestPointOnEntity: closestPointOnEntity,
     updateCablePreview: updateCablePreview, clearCablePreview: clearCablePreview,
+    buildReportText: buildReportText, openReportSheet: openReportSheet,
+    closeReportSheet: closeReportSheet, buildReportSheet: buildReportSheet,
+    shareCableReport: shareCableReport, clearCableReport: clearCableReport,
+    loadCableReport: loadCableReport, saveCableReport: saveCableReport,
+    cableTypeLabel: cableTypeLabel, cableReportTotal: cableReportTotal,
     setCableFilter: setCableFilter, cycleCableFilter: cycleCableFilter,
     effectiveAci: effectiveAci, filterPasses: filterPasses,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,

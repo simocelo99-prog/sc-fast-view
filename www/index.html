@@ -37,6 +37,7 @@
     <button class="drawer-item" data-drawer="about">ℹ️<span data-i18n="groupAbout">حول التطبيق</span></button>
     <button class="drawer-item" data-drawer="language">🌐<span data-i18n="groupLanguage">اللغة</span></button>
     <button class="drawer-item" data-drawer="update">🔄<span data-i18n="drawerUpdate">تحقق من التحديث</span></button>
+    <button class="drawer-item" data-drawer="report">📋<span data-i18n="navReport">تقرير القياسات</span></button>
   </nav>
 </aside>
 
@@ -207,6 +208,20 @@
     <div id="infoList"></div>
   </div>
 
+  <div class="layers-sheet" id="reportSheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <span data-i18n="reportTitle">📋 تقرير القياسات</span>
+      <button class="icon-btn" id="btnCloseReport">✕</button>
+    </div>
+    <div id="reportList"></div>
+    <div id="reportTotal"></div>
+    <div class="report-actions">
+      <button class="big-btn" id="btnShareReport" data-i18n="reportShare">📤 مشاركة</button>
+      <button class="big-btn ghost" id="btnClearReport" data-i18n="reportClear">🗑️ مسح التقرير</button>
+    </div>
+  </div>
+
   <div class="note-sheet" id="noteSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
@@ -229,6 +244,7 @@
     <button class="tool-btn" id="btnCableMeasure"><span class="tool-ico">🔌</span><span class="tool-label" data-i18n="toolCableMeasure">قياس كابل</span></button>
     <button class="tool-btn" id="btnDimension"><span class="tool-ico">↔️</span><span class="tool-label" data-i18n="toolDimension">بُعد</span></button>
     <button class="tool-btn hidden" id="btnClearMeasure"><span class="tool-ico">🗑️</span><span class="tool-label" data-i18n="toolClearMeasure">مسح القياس</span></button>
+    <button class="tool-btn hidden" id="btnCableReport"><span class="tool-ico">📋</span><span class="tool-label" data-i18n="toolReport">تقرير</span></button>
   </footer>
 </section>
 
