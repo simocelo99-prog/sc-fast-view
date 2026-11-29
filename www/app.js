@@ -17,7 +17,11 @@
   var dpr = Math.max(1, window.devicePixelRatio || 1);
 
   // ---------- settings (persisted) ----------
-  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar' };
+  // cableFilter (v1.8.7): 'all' | 'fiber' (red/ACI 1 only) | 'utp'
+  // (settings.utpColor only, default blue/ACI 5) | 'nofiber' (all but
+  // red). utpColor: the ACI colour UTP cables use in the user's files —
+  // blue (5) in his B2 file, changeable per file in Settings.
+  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar', cableFilter: 'all', utpColor: 5 };
   try {
     var saved = JSON.parse(localStorage.getItem('scfv-settings') || '{}');
     if (saved.bg) settings.bg = saved.bg;
@@ -32,6 +36,8 @@
     if (typeof saved.showGiantLoops === 'boolean') settings.showGiantLoops = saved.showGiantLoops;
     if (saved.measureUnit) settings.measureUnit = saved.measureUnit;
     if (saved.lang === 'ar' || saved.lang === 'en' || saved.lang === 'fr') settings.lang = saved.lang;
+    if (saved.cableFilter === 'all' || saved.cableFilter === 'fiber' || saved.cableFilter === 'utp' || saved.cableFilter === 'nofiber') settings.cableFilter = saved.cableFilter;
+    if (typeof saved.utpColor === 'number' && saved.utpColor >= 1 && saved.utpColor <= 255) settings.utpColor = Math.round(saved.utpColor);
   } catch (e) { /* ignore */ }
   function saveSettings() {
     try { localStorage.setItem('scfv-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -114,7 +120,7 @@
     if (state.tool === 'measure' && !state.measurePts.length) measureLabel.textContent = t('tapFirstPoint');
     else if (state.tool === 'measure' && state.measurePts.length >= 2) measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
     else if (state.tool === 'cablemeasure' && !state.cableMeasured.length) measureLabel.textContent = t('tapCable');
-    else if (state.tool === 'cablemeasure') measureLabel.textContent = t('cableTotal', { d: fmtDist(state.cableTotal), n: state.cableMeasured.length });
+    else if (state.tool === 'cablemeasure') measureLabel.textContent = cableTotalLabel();
     else if (state.tool === 'dimension' && state.dimPending) measureLabel.textContent = t('tapSecondDim');
     else if (state.tool === 'annotate') measureLabel.textContent = t('hint' + state.annotateSub.charAt(0).toUpperCase() + state.annotateSub.slice(1));
     // update banner, if a newer release is pending
@@ -145,6 +151,7 @@
     measureTotal: 0,
     cableMeasured: [], // entities tapped by the cable-measure tool (v1.8.6)
     cableTotal: 0,
+    cableLastAci: null, // effective ACI of the last tapped cable (v1.8.7)
     selected: null,
     searchHighlight: null,
     screen: 'home',
@@ -238,6 +245,9 @@
       if (typeof closeInfoSheet === 'function') closeInfoSheet();
       if (typeof setTool === 'function') setTool(null);
     }
+    // v1.8.7: rebuild the Settings rows (UTP colour picker lists the
+    // colours of the open file) every time the screen is shown.
+    if (name === 'settings' && typeof applySettingsUI === 'function') applySettingsUI();
     if (name === 'viewer') requestAnimationFrame(resize);
     if (name === 'home') renderLibrary();
   }
@@ -631,6 +641,74 @@
     return maxDim > giantThreshold(g.layer);
   }
 
+  // ---------- cable colour filter (v1.8.7) ----------
+  // The user's fibre drawings are fibre routes + UTP cables, told apart
+  // by colour — red (ACI 1) is fibre, blue (ACI 5) is UTP, both confirmed
+  // by him on the real B2 file. The filter hides every leaf whose
+  // effective ACI colour does not match the mode. It is exact: colour is
+  // data from the file, never a guess about which route a cable belongs
+  // to — one-tap route tracing was proven impossible on B2 (the red
+  // fibre network is one interconnected trunk + branches), so this
+  // filters by TYPE, never by route. 'utp' follows settings.utpColor so
+  // another file can use a different UTP colour without a rebuild.
+  var FIBER_ACI = 1;
+  var UTP_DEFAULT_ACI = 5;
+  var FILTER_MODES = ['all', 'fiber', 'utp', 'nofiber'];
+  // Effective ACI of one leaf: its own colour, or the layer colour when
+  // the leaf is BYLAYER (256) / BYBLOCK (0) — the same fallback
+  // resolveColor() uses, so the filter never hides a leaf the user sees
+  // in that colour, and never shows one drawn in another.
+  function effectiveAci(g) {
+    if (!g) return 256;
+    var c = (g.color !== undefined && g.color !== null) ? g.color : 256;
+    if (c !== 256 && c !== 0) return c;
+    var layer = state.doc && state.doc.layerMap ? state.doc.layerMap[g.layer] : null;
+    if (layer && layer.color !== undefined && layer.color !== null && layer.color !== 256 && layer.color !== 0) return layer.color;
+    return 256;
+  }
+  function filterPassesAci(aci) {
+    var m = settings.cableFilter || 'all';
+    if (m === 'all') return true;
+    if (m === 'fiber') return aci === FIBER_ACI;
+    if (m === 'utp') return aci === (settings.utpColor || UTP_DEFAULT_ACI);
+    if (m === 'nofiber') return aci !== FIBER_ACI;
+    return true;
+  }
+  function filterPasses(g) {
+    if (g._aci === undefined) g._aci = effectiveAci(g);
+    return filterPassesAci(g._aci);
+  }
+  function setCableFilter(mode) {
+    if (FILTER_MODES.indexOf(mode) === -1) return;
+    settings.cableFilter = mode;
+    saveSettings();
+    layersPanelDirty = true;
+    var btn = (typeof document !== 'undefined') ? document.getElementById('btnFilter') : null;
+    if (btn) btn.classList.toggle('active', mode !== 'all');
+    render();
+  }
+  function cycleCableFilter() {
+    var i = FILTER_MODES.indexOf(settings.cableFilter || 'all');
+    var next = FILTER_MODES[(i + 1) % FILTER_MODES.length];
+    setCableFilter(next);
+    showInfo(t('filterMode' + next.charAt(0).toUpperCase() + next.slice(1)));
+  }
+  // ACI colours present in the open file, with leaf counts — the list
+  // the Settings UTP picker shows. One pass over the flat leaf list
+  // (built once per file); without a file, the standard 1-9 palette.
+  function docColorCounts() {
+    if (!state.doc) return [1, 2, 3, 4, 5, 6, 7, 8, 9].map(function (a) { return { aci: a, count: 0 }; });
+    if (flatDirty || !flatLeaves) buildFlatLeaves();
+    var counts = {};
+    flatLeaves.forEach(function (g) {
+      if (!g || g._deleted) return;
+      var a = (g._aci === undefined) ? (g._aci = effectiveAci(g)) : g._aci;
+      counts[a] = (counts[a] || 0) + 1;
+    });
+    return Object.keys(counts).map(function (k) { return { aci: parseInt(k, 10), count: counts[k] }; })
+      .sort(function (a, b) { return b.count - a.count; });
+  }
+
   // ---------- flat leaf list + batched stroke path (v1.8.5) ----------
   // Pan/zoom on the 29MB Cabinet file ran at ~1.2s per frame (measured
   // on the real file, villa view s=3.8, Node stub): the render walked
@@ -681,6 +759,9 @@
       if (g.type === 'group') { enterGroup(g); return; }
       g._giantMax = giantThreshold(g.layer);
       g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+      // v1.8.7: effective ACI once per file load — the filter reads this,
+      // never recomputes colour per frame.
+      g._aci = effectiveAci(g);
       if (g.type === 'text') {
         // Glyph extent for culling: text bounds are just the anchor
         // point, but the glyphs extend from it — precompute the reach
@@ -734,11 +815,15 @@
       var g = op;
       if (!g || g._deleted) continue;
       if (state.hiddenLayers[g.layer]) continue;
+      // v1.8.7 cable colour filter — one integer compare per leaf, the
+      // _aci was precomputed at file load, so pan/zoom keeps v1.8.5 speed.
+      if (!filterPasses(g)) continue;
       // restoreEntity() wipes per-leaf caches on the entities it
       // touches — recompute them here if a leaf ever lost them, so a
       // missing cache can never draw a giant loop or the wrong color.
       if (g._giantMax === undefined) g._giantMax = giantThreshold(g.layer);
       if (g._ckey === undefined) g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+      if (g._aci === undefined) g._aci = effectiveAci(g);
       var b = g._box || entityBounds(g);
       if (!b) continue;
       // viewport culling only when fastRender is on — with it off the
@@ -1216,6 +1301,9 @@
       }
       if (state.hiddenLayers[g.layer]) return;
       if (g.type === 'text' || g.type === 'point') return;
+      // v1.8.7: a filtered-out leaf leaves no overview dot either — in
+      // fibre-only mode the dots must be fibre dots only.
+      if (!filterPasses(g)) return;
       var b = entityBounds(g);
       if (!b) return;
       if (b.maxX < x0 || b.minX > x1 || b.maxY < y0 || b.minY > y1) return;
@@ -1775,10 +1863,48 @@
   // it dirty; the rows are built the first time the user opens the
   // panel, so 280 rows of DOM stay off the open critical path.
   var layersPanelDirty = false;
+  // v1.8.7: cable colour filter chips at the top of the Layers panel —
+  // the one place the user already opens to change what is visible.
+  // The UTP chip dot follows settings.utpColor (blue by default).
+  function buildFilterChips(container) {
+    var section = document.createElement('div');
+    section.className = 'filter-section';
+    var title = document.createElement('div');
+    title.className = 'filter-title';
+    title.textContent = t('filterTitle');
+    section.appendChild(title);
+    var row = document.createElement('div');
+    row.className = 'filter-chips';
+    var modes = [
+      { mode: 'all', key: 'filterAll', dot: null },
+      { mode: 'fiber', key: 'filterFiber', dot: '#FF0000' },
+      { mode: 'utp', key: 'filterUtp', dot: DXF.aciColor(settings.utpColor || UTP_DEFAULT_ACI, false) || '#0000FF' },
+      { mode: 'nofiber', key: 'filterNoFiber', dot: null }
+    ];
+    modes.forEach(function (m) {
+      var chip = document.createElement('button');
+      chip.className = 'filter-chip' + (settings.cableFilter === m.mode ? ' active' : '');
+      chip.setAttribute('data-filter', m.mode);
+      if (m.dot) {
+        var d = document.createElement('span');
+        d.className = 'filter-dot';
+        d.style.background = m.dot;
+        chip.appendChild(d);
+      }
+      var lbl = document.createElement('span');
+      lbl.textContent = t(m.key);
+      chip.appendChild(lbl);
+      chip.addEventListener('click', function () { setCableFilter(m.mode); buildLayersPanel(); });
+      row.appendChild(chip);
+    });
+    section.appendChild(row);
+    container.appendChild(section);
+  }
   function buildLayersPanel() {
     layersPanelDirty = false;
     layersList.innerHTML = '';
     if (!state.doc) return;
+    buildFilterChips(layersList);
     state.doc.layers.forEach(function (layer) {
       var row = document.createElement('label');
       row.className = 'layer-row';
@@ -2035,6 +2161,14 @@
     }
     return null;
   }
+  // v1.8.7: the running-total line names the type of the LAST tapped
+  // cable when it is fibre (red) — the label follows the tap, it does
+  // not claim the whole total is fibre when mixed cables were tapped.
+  function cableTotalLabel() {
+    var vars = { d: fmtDist(state.cableTotal), n: state.cableMeasured.length };
+    if (state.cableLastAci === FIBER_ACI) return t('cableTotalFiber', vars);
+    return t('cableTotal', vars);
+  }
 
   function entityLength(g) {
     if (g.type === 'line') return Math.hypot(g.x2 - g.x1, g.y2 - g.y1);
@@ -2105,7 +2239,8 @@
       }
       state.cableMeasured.push(hit);
       state.cableTotal += clen;
-      measureLabel.textContent = t('cableTotal', { d: fmtDist(state.cableTotal), n: state.cableMeasured.length });
+      state.cableLastAci = effectiveAci(hit);
+      measureLabel.textContent = cableTotalLabel();
       render();
       return;
     }
@@ -2268,6 +2403,10 @@
       var g = op;
       if (!g || g._deleted) continue;
       if (state.hiddenLayers[g.layer]) continue;
+      // v1.8.7: a hidden cable can never be measured — in fibre-only
+      // mode the snap sees red cables only, so a tap can never land on
+      // a neighbouring UTP/grey cable by mistake.
+      if (!filterPasses(g)) continue;
       if (g.type !== 'line' && g.type !== 'polyline') continue;
       var b = g._box || entityBounds(g);
       if (!b || boxDist(b) > tol) continue;
@@ -2490,6 +2629,14 @@
   document.getElementById('btnCloseLayers').addEventListener('click', function () {
     layersSheet.classList.remove('open');
   });
+  // v1.8.7: the filter button cycles all → fibre → UTP → no fibre (one
+  // tap, no sheet) — the Layers panel chips are the discoverable UI for
+  // the same four modes. The button is highlighted whenever a filter is
+  // active, so a half-empty drawing never looks like a loading bug.
+  document.getElementById('btnFilter').addEventListener('click', function () {
+    if (!state.doc) { showInfo(t('openFirstFilter')); return; }
+    cycleCableFilter();
+  });
   document.getElementById('btnMeasure').addEventListener('click', function () {
     if (!state.doc) { showInfo(t('openFirstMeasure')); return; }
     setTool('measure');
@@ -2502,6 +2649,7 @@
     if (state.tool === 'cablemeasure') {
       state.cableMeasured = [];
       state.cableTotal = 0;
+      state.cableLastAci = null;
       measureLabel.textContent = t('tapCable');
     } else {
       state.measurePts = [];
@@ -3631,6 +3779,7 @@
     state.measureTotal = 0;
     state.cableMeasured = [];
     state.cableTotal = 0;
+    state.cableLastAci = null;
     measureLabel.textContent = '';
     state.dimPending = null;
     state.currentStroke = null;
@@ -3714,6 +3863,30 @@
   });
 
   // ---------- settings UI ----------
+  // v1.8.7: UTP colour picker — swatches for the ACI colours actually
+  // present in the open file (with leaf counts), or the standard 1-9
+  // palette when no file is open. The selected swatch is ringed; the
+  // choice is persisted (settings.utpColor) and drives the 'UTP بس'
+  // filter mode and the UTP chip dot.
+  function buildUtpPicker() {
+    var wrap = document.getElementById('utpColorChoices');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    docColorCounts().forEach(function (c) {
+      var sw = document.createElement('button');
+      sw.className = 'utp-swatch' + ((settings.utpColor || UTP_DEFAULT_ACI) === c.aci ? ' selected' : '');
+      sw.style.background = DXF.aciColor(c.aci, false) || '#808080';
+      sw.setAttribute('data-aci', String(c.aci));
+      sw.title = 'ACI ' + c.aci + (c.count ? ' — ' + c.count : '');
+      sw.addEventListener('click', function () {
+        settings.utpColor = c.aci;
+        saveSettings();
+        buildUtpPicker();
+        render();
+      });
+      wrap.appendChild(sw);
+    });
+  }
   function applySettingsUI() {
     document.querySelectorAll('#bgChoices .bg-choice').forEach(function (b) {
       b.classList.toggle('selected', b.getAttribute('data-bg') === settings.bg);
@@ -3723,6 +3896,7 @@
     document.getElementById('optFitAll').checked = settings.fitAll;
     document.getElementById('optShowGiantLoops').checked = settings.showGiantLoops;
     document.getElementById('versionLabel').textContent = t('currentVersion', { v: APP_VERSION.version });
+    buildUtpPicker();
   }
   // Language picker in Settings (v1.8.1): العربية / English / Français.
   // Applies immediately — no restart — via applyLanguage().
@@ -3772,7 +3946,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.6', code: 42 };
+  var APP_VERSION = { version: '1.8.7', code: 43 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -3923,6 +4097,11 @@
     openDrawer: openDrawer, closeDrawer: closeDrawer, drawerAction: drawerAction,
     hideSplash: hideSplash, buildFlatLeaves: buildFlatLeaves,
     nearestCable: nearestCable, cableLength: cableLength,
+    setCableFilter: setCableFilter, cycleCableFilter: cycleCableFilter,
+    effectiveAci: effectiveAci, filterPasses: filterPasses,
+    docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
+    buildUtpPicker: buildUtpPicker, buildLayersPanel: buildLayersPanel,
+    flatLeaves: function () { if (flatDirty || !flatLeaves) buildFlatLeaves(); return flatLeaves; },
     isFlatDirty: function () { return flatDirty; }
   };
 })();

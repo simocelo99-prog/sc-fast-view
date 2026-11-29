@@ -242,20 +242,47 @@ button { font-family: inherit; }
 .layer-name { flex: 1; font-size: 15px; }
 .layer-row input { width: 20px; height: 20px; accent-color: #4F46E5; }
 
-/* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة، كل الأدوات ظاهرة) */
+/* ---------- فلتر الكابلات (v1.8.7) — شرائح فوق قائمة الطبقات ---------- */
+.filter-section { padding: 4px 2px 12px; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 8px; }
+.filter-title { font-size: 13px; font-weight: 800; color: rgba(255,255,255,.6); margin-bottom: 8px; }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.filter-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.16);
+  border-radius: 999px; padding: 8px 12px; font-size: 13.5px; font-weight: 700;
+  font-family: inherit; cursor: pointer;
+}
+.filter-chip.active { background: #4F46E5; border-color: #4F46E5; }
+.filter-dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.5); }
+
+/* ---------- اختيار لون UTP في الإعدادات (v1.8.7) ---------- */
+.utp-choices { display: flex; flex-wrap: wrap; gap: 8px; max-width: 200px; justify-content: flex-end; }
+.utp-swatch {
+  width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
+  border: 2px solid #E5E7EB; padding: 0;
+}
+.utp-swatch.selected { border-color: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
+
+/* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة، كل الأدوات ظاهرة)
+   v1.8.7: 9 أزرار بعد زر الفلتر. الأزرار بتتقلص بالتساوي والتسميات
+   بتتقصّر بنقط (…) بدل ما تطلع برّه الزر وتتداخل مع اللي جنبها —
+   ده كان سبب تداخل «قياس / قياس كابل / بُعد» في لقطة 2026-11-29.
+   التمرير الأفقي احتياطي للشاشات الضيقة جداً. */
 .toolbar {
   flex: 0 0 auto; display: flex; align-items: stretch; gap: 2px; padding: 6px 8px;
   margin: 0 12px 16px;
   background: rgba(15, 23, 42, .92); border-radius: 999px;
   box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  overflow-x: auto; scrollbar-width: none;
 }
+.toolbar::-webkit-scrollbar { display: none; }
 .tool-btn {
   flex: 1 1 0; min-width: 0; padding: 7px 2px 6px;
   background: transparent; color: #E2E8F0; border: none; border-radius: 999px;
-  cursor: pointer; white-space: nowrap;
+  cursor: pointer; white-space: nowrap; overflow: hidden;
 }
 .tool-ico { display: block; font-size: 20px; line-height: 1.2; }
-.tool-label { display: block; font-size: 10.5px; font-weight: 700; margin-top: 1px; }
+.tool-label { display: block; font-size: 10.5px; font-weight: 700; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; }
 .tool-btn.zoom .tool-ico { font-size: 24px; }
 .tool-btn.active { background: #4F46E5; color: #fff; }
 .tool-btn.hidden { display: none; }

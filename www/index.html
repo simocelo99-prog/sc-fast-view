@@ -224,6 +224,7 @@
     <button class="tool-btn" id="btnDraw"><span class="tool-ico">✏️</span><span class="tool-label" data-i18n="toolDraw">رسم</span></button>
     <button class="tool-btn" id="btnEdit"><span class="tool-ico">🔧</span><span class="tool-label" data-i18n="toolEdit">تعديل</span></button>
     <button class="tool-btn" id="btnLayers"><span class="tool-ico">🧱</span><span class="tool-label" data-i18n="toolLayers">الطبقات</span></button>
+    <button class="tool-btn" id="btnFilter"><span class="tool-ico">🎛️</span><span class="tool-label" data-i18n="toolFilter">فلتر</span></button>
     <button class="tool-btn" id="btnMeasure"><span class="tool-ico">📏</span><span class="tool-label" data-i18n="toolMeasure">قياس</span></button>
     <button class="tool-btn" id="btnCableMeasure"><span class="tool-ico">🔌</span><span class="tool-label" data-i18n="toolCableMeasure">قياس كابل</span></button>
     <button class="tool-btn" id="btnDimension"><span class="tool-ico">↔️</span><span class="tool-label" data-i18n="toolDimension">بُعد</span></button>
@@ -305,6 +306,14 @@
         <input type="checkbox" id="optShowGiantLoops">
         <span class="slider"></span>
       </label>
+    </div>
+
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label" data-i18n="utpColorLabel">لون كابلات UTP</div>
+        <div class="setting-sub" data-i18n="utpColorSub">الأزرق (5) في رسوماتك — غيّره لو ملف تاني بيستخدم لون مختلف للـ UTP</div>
+      </div>
+      <div class="utp-choices" id="utpColorChoices"></div>
     </div>
 
     <div class="settings-group" data-i18n="groupApp">التطبيق</div>
