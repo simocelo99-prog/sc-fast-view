@@ -122,6 +122,9 @@
     else if (state.tool === 'cablemeasure' && !state.cableReport.length) measureLabel.textContent = t('tapCable');
     else if (state.tool === 'cablemeasure') measureLabel.textContent = cableTotalLabel();
     else if (state.tool === 'dimension' && state.dimPending) measureLabel.textContent = t('tapSecondDim');
+    else if (state.tool === 'dimension') measureLabel.textContent = t('hintDim');
+    else if (state.tool === 'draw') measureLabel.textContent = t('hintDraw');
+    else if (state.tool === 'edit') measureLabel.textContent = t('hintEdit');
     else if (state.tool === 'annotate') measureLabel.textContent = t('hint' + state.annotateSub.charAt(0).toUpperCase() + state.annotateSub.slice(1));
     // update banner, if a newer release is pending
     if (pendingUpdateUrl && pendingUpdateTag) {
@@ -4073,6 +4076,7 @@
     document.querySelectorAll('#unitPicker .unit-btn').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-unit') === u);
     });
+    updateUnitChip();
     if (state.measurePts.length >= 2) {
       measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
     } else if (state.dimensions.length > 0) {
@@ -4087,6 +4091,28 @@
   document.querySelectorAll('#unitPicker .unit-btn').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-unit') === settings.measureUnit);
   });
+  updateUnitChip();
+
+  // ---------- v1.8.10: unit chip + More sheet ----------
+  // The unit picker still auto-shows while measuring (existing behaviour,
+  // covered by test-tools) — the compact unit chip collapses it with one
+  // tap so the bottom stack stays slim, and reopens it with another tap.
+  var unitPickerCollapsed = false;
+  function updateUnitPickerVisibility() {
+    var measuring = (state.tool === 'measure' || state.tool === 'cablemeasure' || state.tool === 'dimension');
+    document.getElementById('unitPicker').classList.toggle('hidden', !(measuring && !unitPickerCollapsed));
+    document.getElementById('btnUnitChip').classList.toggle('hidden', !measuring);
+    updateUnitChip();
+  }
+  function updateUnitChip() {
+    var chip = document.getElementById('btnUnitChip');
+    if (!chip) return;
+    var sym = { m: 'm', mm: 'mm', cm: 'cm', ft: 'ft', in: 'in' }[settings.measureUnit] || 'm';
+    chip.textContent = sym;
+    chip.classList.toggle('active', !document.getElementById('unitPicker').classList.contains('hidden'));
+  }
+  function openMoreSheet() { document.getElementById('moreSheet').classList.add('open'); }
+  function closeMoreSheet() { document.getElementById('moreSheet').classList.remove('open'); }
 
   // NOTE: the parameter is named `tool`, not `t` — `t()` is the translate
   // function, and a parameter named `t` would shadow it.
@@ -4123,6 +4149,11 @@
       // v1.8.9: coming back to the tool shows the report total again
       measureLabel.textContent = state.cableReport.length ? cableTotalLabel() : t('tapCable');
     }
+    // v1.8.10: the hint line names the active tool for every tool — Draw
+    // and Edit had no hint before (the line stayed empty).
+    if (tool === 'dimension') measureLabel.textContent = t('hintDim');
+    if (tool === 'draw') measureLabel.textContent = t('hintDraw');
+    if (tool === 'edit') measureLabel.textContent = t('hintEdit');
     if (tool === 'annotate') {
       document.getElementById('annotateBar').classList.remove('hidden');
       setAnnotateSub(state.annotateSub || 'text');
@@ -4130,13 +4161,20 @@
       document.getElementById('annotateBar').classList.add('hidden');
     }
     // unit picker shows only while measuring, cable-measuring or dimensioning
-    document.getElementById('unitPicker').classList.toggle('hidden', !(tool === 'measure' || tool === 'cablemeasure' || tool === 'dimension'));
+    // (existing behaviour, covered by test-tools). v1.8.10: the compact unit
+    // chip collapses it with one tap so the bottom stack stays slim.
+    if (!(tool === 'measure' || tool === 'cablemeasure' || tool === 'dimension')) unitPickerCollapsed = false;
+    updateUnitPickerVisibility();
     document.getElementById('btnAnnotate').classList.toggle('active', tool === 'annotate');
     document.getElementById('btnDraw').classList.toggle('active', tool === 'draw');
     document.getElementById('btnEdit').classList.toggle('active', tool === 'edit');
     document.getElementById('btnMeasure').classList.toggle('active', tool === 'measure');
     document.getElementById('btnCableMeasure').classList.toggle('active', tool === 'cablemeasure');
     document.getElementById('btnDimension').classList.toggle('active', tool === 'dimension');
+    // v1.8.10: the More button is highlighted while a More-sheet tool is active
+    document.getElementById('btnMore').classList.toggle('active', tool === 'annotate' || tool === 'draw' || tool === 'edit');
+    // picking any tool closes the More sheet (its rows call setTool)
+    closeMoreSheet();
     updateDrawPalette();
     document.getElementById('btnClearMeasure').classList.toggle('hidden', tool !== 'measure' && tool !== 'cablemeasure');
     document.getElementById('btnCableReport').classList.toggle('hidden', tool !== 'cablemeasure');
@@ -4183,6 +4221,17 @@
   document.getElementById('btnDimension').addEventListener('click', function () {
     if (!state.doc) { showInfo(t('openFirstDim')); return; }
     setTool('dimension');
+  });
+  // v1.8.10: More sheet toggle + close button, and the unit chip (one tap
+  // collapses/reopens the unit picker while measuring).
+  document.getElementById('btnMore').addEventListener('click', function () {
+    var s = document.getElementById('moreSheet');
+    if (s.classList.contains('open')) closeMoreSheet(); else openMoreSheet();
+  });
+  document.getElementById('btnCloseMore').addEventListener('click', closeMoreSheet);
+  document.getElementById('btnUnitChip').addEventListener('click', function () {
+    unitPickerCollapsed = !unitPickerCollapsed;
+    updateUnitPickerVisibility();
   });
 
   // ---------- settings UI ----------
@@ -4269,7 +4318,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.9', code: 45 };
+  var APP_VERSION = { version: '1.8.10', code: 46 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4429,6 +4478,8 @@
     loadCableReport: loadCableReport, saveCableReport: saveCableReport,
     cableTypeLabel: cableTypeLabel, cableReportTotal: cableReportTotal,
     setCableFilter: setCableFilter, cycleCableFilter: cycleCableFilter,
+    openMoreSheet: openMoreSheet, closeMoreSheet: closeMoreSheet,
+    updateUnitChip: updateUnitChip, updateUnitPickerVisibility: updateUnitPickerVisibility,
     effectiveAci: effectiveAci, filterPasses: filterPasses,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
     buildUtpPicker: buildUtpPicker, buildLayersPanel: buildLayersPanel,

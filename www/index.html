@@ -111,7 +111,15 @@
   <main class="stage" id="stage">
     <canvas id="canvas"></canvas>
     <div class="info-bar hidden" id="infoBar"></div>
-    <div class="measure-label" id="measureLabel"></div>
+    <!-- v1.8.10: the hint line is now a row — the hint text (flex, names the
+         active tool) + a compact unit chip (one tap opens the unit picker)
+         + the report chip (only while cable-measuring, same button v1.8.9
+         built, moved up from the toolbar so the toolbar stays 6–7 buttons). -->
+    <div class="measure-row" id="measureRow">
+      <div class="measure-label" id="measureLabel"></div>
+      <button class="ctx-chip hidden" id="btnUnitChip" data-i18n-title="unitChipTitle" title="وحدة القياس">m</button>
+      <button class="ctx-chip hidden" id="btnCableReport"><span class="ctx-ico">📋</span><span class="ctx-label" data-i18n="toolReport">تقرير</span></button>
+    </div>
     <div class="zoom-fab">
       <button id="btnZoomIn" data-i18n-title="zoomInTitle" title="تكبير">+</button>
       <button id="btnZoomOut" data-i18n-title="zoomOutTitle" title="تصغير">−</button>
@@ -222,6 +230,20 @@
     </div>
   </div>
 
+  <!-- v1.8.10: More sheet — Note / Draw / Edit live here now, as full
+       rows with full labels (no truncation). Same buttons v1.8.2–v1.8.9
+       built, moved out of the crowded toolbar; ids and handlers unchanged. -->
+  <div class="more-sheet" id="moreSheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <span data-i18n="moreToolsTitle">أدوات إضافية</span>
+      <button class="icon-btn" id="btnCloseMore">✕</button>
+    </div>
+    <button class="more-row" id="btnAnnotate"><span class="more-ico">💬</span><span class="more-label" data-i18n="toolAnnotate">ملاحظة</span></button>
+    <button class="more-row" id="btnDraw"><span class="more-ico">✏️</span><span class="more-label" data-i18n="toolDraw">رسم</span></button>
+    <button class="more-row" id="btnEdit"><span class="more-ico">🔧</span><span class="more-label" data-i18n="toolEdit">تعديل</span></button>
+  </div>
+
   <div class="note-sheet" id="noteSheet">
     <div class="sheet-handle"></div>
     <div class="sheet-head">
@@ -234,17 +256,18 @@
     <button class="big-btn" id="btnSaveNote" data-i18n="saveNote">💾 حفظ الملاحظة</button>
   </div>
 
+  <!-- v1.8.10: professional toolbar — the six most-used tools one tap away
+       with full short labels (Measure, Cable, Filter, Layers, Dim, Clear
+       only while measuring) + a More button for Note / Draw / Edit. The
+       report button moved up into the hint row; nothing was removed. -->
   <footer class="toolbar">
-    <button class="tool-btn" id="btnAnnotate"><span class="tool-ico">💬</span><span class="tool-label" data-i18n="toolAnnotate">ملاحظة</span></button>
-    <button class="tool-btn" id="btnDraw"><span class="tool-ico">✏️</span><span class="tool-label" data-i18n="toolDraw">رسم</span></button>
-    <button class="tool-btn" id="btnEdit"><span class="tool-ico">🔧</span><span class="tool-label" data-i18n="toolEdit">تعديل</span></button>
-    <button class="tool-btn" id="btnLayers"><span class="tool-ico">🧱</span><span class="tool-label" data-i18n="toolLayers">الطبقات</span></button>
-    <button class="tool-btn" id="btnFilter"><span class="tool-ico">🎛️</span><span class="tool-label" data-i18n="toolFilter">فلتر</span></button>
     <button class="tool-btn" id="btnMeasure"><span class="tool-ico">📏</span><span class="tool-label" data-i18n="toolMeasure">قياس</span></button>
     <button class="tool-btn" id="btnCableMeasure"><span class="tool-ico">🔌</span><span class="tool-label" data-i18n="toolCableMeasure">قياس كابل</span></button>
+    <button class="tool-btn" id="btnFilter"><span class="tool-ico">🎛️</span><span class="tool-label" data-i18n="toolFilter">فلتر</span></button>
+    <button class="tool-btn" id="btnLayers"><span class="tool-ico">🧱</span><span class="tool-label" data-i18n="toolLayers">الطبقات</span></button>
     <button class="tool-btn" id="btnDimension"><span class="tool-ico">↔️</span><span class="tool-label" data-i18n="toolDimension">بُعد</span></button>
     <button class="tool-btn hidden" id="btnClearMeasure"><span class="tool-ico">🗑️</span><span class="tool-label" data-i18n="toolClearMeasure">مسح القياس</span></button>
-    <button class="tool-btn hidden" id="btnCableReport"><span class="tool-ico">📋</span><span class="tool-label" data-i18n="toolReport">تقرير</span></button>
+    <button class="tool-btn" id="btnMore"><span class="tool-ico">⋯</span><span class="tool-label" data-i18n="toolMore">المزيد</span></button>
   </footer>
 </section>
 

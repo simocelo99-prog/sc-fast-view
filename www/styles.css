@@ -214,12 +214,54 @@ button { font-family: inherit; }
   box-shadow: 0 4px 14px rgba(0,0,0,.35);
 }
 .info-bar.hidden { display: none; }
-.measure-label {
+/* v1.8.10: صف السياق فوق الشريط — سطر التلميح (بيسمّي الأداة النشطة)
+   + شريحة الوحدة + شريحة التقرير. الصف نفسه pointer-events:none عشان
+   الدوسات تعدّي للرسمة، والشرائح بس هي اللي بتستقبل الدوس. */
+.measure-row {
   position: absolute; bottom: 12px; right: 12px; left: 12px;
+  display: flex; align-items: center; gap: 8px; z-index: 6;
+  pointer-events: none;
+}
+.measure-label {
+  flex: 1 1 auto; min-width: 0;
   color: #FBBF24; font-weight: 700; text-align: center; font-size: 15px;
   text-shadow: 0 1px 4px rgba(0,0,0,.7); pointer-events: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .measure-label:empty { display: none; }
+.ctx-chip {
+  flex: 0 0 auto; pointer-events: auto;
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(15, 23, 42, .92); color: #E2E8F0;
+  border: 1px solid rgba(255,255,255,.12); border-radius: 999px;
+  padding: 6px 10px; font-size: 12.5px; font-weight: 800; cursor: pointer;
+  font-family: inherit; white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0,0,0,.35);
+}
+.ctx-chip.active { background: #4F46E5; color: #fff; }
+.ctx-chip.hidden { display: none; }
+.ctx-ico { font-size: 14px; line-height: 1; }
+.ctx-label { font-size: 12.5px; font-weight: 800; }
+
+/* ---------- شيت «المزيد» (v1.8.10) — ملاحظة / رسم / تعديل ---------- */
+.more-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  background: #1E293B; color: #fff;
+  border-radius: 24px 24px 0 0; padding: 10px 16px 26px;
+  transform: translateY(105%); transition: transform .25s ease;
+  box-shadow: 0 -8px 30px rgba(0,0,0,.45);
+}
+.more-sheet.open { transform: translateY(0); }
+.more-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  background: transparent; color: #fff; border: none; border-radius: 12px;
+  padding: 13px 12px; cursor: pointer; font-family: inherit;
+  text-align: start; font-size: 15.5px; font-weight: 700;
+}
+.more-row:active { background: rgba(255,255,255,.08); }
+.more-row.active { background: #4F46E5; color: #fff; }
+.more-ico { font-size: 20px; flex: 0 0 auto; }
+.more-label { flex: 1 1 auto; min-width: 0; }
 .layers-sheet {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
   background: #1E293B; color: #fff;
@@ -265,13 +307,17 @@ button { font-family: inherit; }
 }
 .utp-swatch.selected { border-color: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
 
-/* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة، كل الأدوات ظاهرة)
+/* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة)
    v1.8.7: 9 أزرار بعد زر الفلتر. الأزرار بتتقلص بالتساوي والتسميات
-   بتتقصّر بنقط (…) بدل ما تطلع برّه الزر وتتداخل مع اللي جنبها —
-   ده كان سبب تداخل «قياس / قياس كابل / بُعد» في لقطة 2026-11-29.
-   التمرير الأفقي احتياطي للشاشات الضيقة جداً. */
+   بتتقصّر بنقط (…) بدل ما تطلع برّه الزر وتتداخل مع اللي جنبها — ده كان
+   سبب تداخل «قياس / قياس كابل / بُعد» في لقطة 2026-11-29.
+   v1.8.10: إعادة تنظيم احترافية — 6–7 أزرار بس (قياس، كابل، فلتر،
+   طبقات، بُعد، مسح عند القياس، المزيد) وملاحظة/رسم/تعديل في شيت «المزيد».
+   الأزرار بمقاس محتواها (flex: 0 1 auto) وبتتوزع بالتساوي — التسميات
+   الكاملة (عربي/إنجليزي/فرنسي) بتدخل في 360px من غير قصّ، والـ ellipsis
+   بقى احتياطي بس مش هو الحل. */
 .toolbar {
-  flex: 0 0 auto; display: flex; align-items: stretch; gap: 2px; padding: 6px 8px;
+  flex: 0 0 auto; display: flex; align-items: stretch; justify-content: space-evenly; gap: 2px; padding: 6px 8px;
   margin: 0 12px 16px;
   background: rgba(15, 23, 42, .92); border-radius: 999px;
   box-shadow: 0 8px 24px rgba(0,0,0,.4);
@@ -279,7 +325,7 @@ button { font-family: inherit; }
 }
 .toolbar::-webkit-scrollbar { display: none; }
 .tool-btn {
-  flex: 1 1 0; min-width: 0; padding: 7px 2px 6px;
+  flex: 0 1 auto; min-width: 0; padding: 7px 2px 6px;
   background: transparent; color: #E2E8F0; border: none; border-radius: 999px;
   cursor: pointer; white-space: nowrap; overflow: hidden;
 }
