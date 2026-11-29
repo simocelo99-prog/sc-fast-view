@@ -225,7 +225,11 @@
       currentVersion: 'الإصدار الحالي: {v}',
       updateAvailable: 'تحديث جديد {tag} متاح',
       upToDate: 'إنت على أحدث إصدار ✓ ({v})',
-      updateCheckFail: 'تعذّر التحقق من التحديثات — اتأكد من النت وحاول تاني'
+      updateCheckFail: 'تعذّر التحقق من التحديثات — اتأكد من النت وحاول تاني',
+      splashTagline: 'DWG و DXF — بسرعة ومن غير إعلانات',
+      drawerMenuTitle: 'القائمة',
+      drawerClose: 'إغلاق',
+      drawerUpdate: 'تحقق من التحديث'
     },
     en: {
       docTitle: 'SC Fast View — DWG & DXF drawing viewer',
@@ -448,7 +452,11 @@
       currentVersion: 'Current version: {v}',
       updateAvailable: 'New update {tag} available',
       upToDate: 'You are on the latest version ✓ ({v})',
-      updateCheckFail: 'Could not check for updates — check the internet and try again'
+      updateCheckFail: 'Could not check for updates — check the internet and try again',
+      splashTagline: 'DWG & DXF — fast, no ads',
+      drawerMenuTitle: 'Menu',
+      drawerClose: 'Close',
+      drawerUpdate: 'Check for updates'
     },
     fr: {
       docTitle: "SC Fast View — Visionneuse de dessins DWG et DXF",
@@ -671,7 +679,11 @@
       currentVersion: "Version actuelle : {v}",
       updateAvailable: "Nouvelle mise à jour {tag} disponible",
       upToDate: "Vous avez la dernière version ✓ ({v})",
-      updateCheckFail: "Impossible de vérifier les mises à jour — vérifiez internet et réessayez"
+      updateCheckFail: "Impossible de vérifier les mises à jour — vérifiez internet et réessayez",
+      splashTagline: 'DWG et DXF — rapide, sans publicité',
+      drawerMenuTitle: 'Menu',
+      drawerClose: 'Fermer',
+      drawerUpdate: 'Vérifier les mises à jour'
     }
   };
   window.SCFV_LANGS = [

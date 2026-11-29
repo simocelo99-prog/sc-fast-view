@@ -9,9 +9,41 @@
 </head>
 <body>
 
+<!-- شاشة بداية احترافية — تظهر ~1.5 ثانية عند فتح التطبيق بس، وبعدين تختفي -->
+<div class="splash" id="splash">
+  <div class="splash-inner">
+    <img class="splash-logo" src="assets/app-icon.png" alt="SC Fast View">
+    <div class="splash-name">SC Fast View</div>
+    <div class="splash-tag" data-i18n="splashTagline">DWG و DXF — بسرعة ومن غير إعلانات</div>
+    <div class="splash-ver" id="splashVersion"></div>
+  </div>
+</div>
+
+<!-- القائمة الجانبية (درج منزلق من جهة البداية: يمين في العربي، شمال في الإنجليزي/الفرنسي) -->
+<div class="drawer-overlay" id="drawerOverlay"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <img class="drawer-logo" src="assets/app-icon.png" alt="SC Fast View">
+    <div class="drawer-head-text">
+      <div class="drawer-name">SC Fast View</div>
+      <div class="drawer-dev dev-name">Mostafa Mahmoud</div>
+      <div class="drawer-ver" id="drawerVersion"></div>
+    </div>
+    <button class="icon-btn dark drawer-close" id="btnCloseDrawer" data-i18n-title="drawerClose" title="إغلاق">✕</button>
+  </div>
+  <nav class="drawer-nav">
+    <button class="drawer-item" data-drawer="home">🏠<span data-i18n="navHome">الرئيسية</span></button>
+    <button class="drawer-item" data-drawer="settings">⚙️<span data-i18n="navSettings">الإعدادات</span></button>
+    <button class="drawer-item" data-drawer="about">ℹ️<span data-i18n="groupAbout">حول التطبيق</span></button>
+    <button class="drawer-item" data-drawer="language">🌐<span data-i18n="groupLanguage">اللغة</span></button>
+    <button class="drawer-item" data-drawer="update">🔄<span data-i18n="drawerUpdate">تحقق من التحديث</span></button>
+  </nav>
+</aside>
+
 <!-- ============ HOME SCREEN ============ -->
 <section id="screenHome" class="screen">
   <header class="home-header">
+    <button class="icon-btn dark btnMenu" data-i18n-title="drawerMenuTitle" title="القائمة">☰</button>
     <img class="home-logo-img" src="assets/app-icon.png" alt="SC Fast View">
     <div class="home-head-text">
       <div class="home-title">SC Fast View</div>
@@ -201,6 +233,7 @@
 <!-- ============ SETTINGS SCREEN ============ -->
 <section id="screenSettings" class="screen hidden">
   <header class="settings-header">
+    <button class="icon-btn dark btnMenu" data-i18n-title="drawerMenuTitle" title="القائمة">☰</button>
     <button class="icon-btn dark" id="btnBackSettings" data-i18n-title="backTitle" title="رجوع">→</button>
     <div class="settings-title" data-i18n="settingsTitle">الإعدادات</div>
   </header>
@@ -296,7 +329,7 @@
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label" data-i18n="developerLabel">المطوّر</div>
-        <div class="setting-sub">Mostafa Mahmoud</div>
+        <div class="setting-sub dev-name">Mostafa Mahmoud</div>
       </div>
     </div>
 

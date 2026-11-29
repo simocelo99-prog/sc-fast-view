@@ -98,6 +98,11 @@
     // version row in Settings
     var vl = (typeof document !== 'undefined') ? document.getElementById('versionLabel') : null;
     if (vl) vl.textContent = t('currentVersion', { v: APP_VERSION.version });
+    // version lines in the side drawer header and on the splash screen
+    var dv = (typeof document !== 'undefined') ? document.getElementById('drawerVersion') : null;
+    if (dv) dv.textContent = t('currentVersion', { v: APP_VERSION.version });
+    var sv = (typeof document !== 'undefined') ? document.getElementById('splashVersion') : null;
+    if (sv) sv.textContent = t('currentVersion', { v: APP_VERSION.version });
     // open file's name + element count in the viewer top bar
     if (state.doc) updateFileNameEl();
     // library empty states are built by renderLibrary
@@ -601,88 +606,221 @@
     var i = s.lastIndexOf('$0$');
     return i >= 0 ? s.slice(i + 3) : s;
   }
+  // Giant-loop threshold for one layer family, computed ONCE per leaf
+  // when the flat leaf list is built (v1.8.5) instead of per leaf per
+  // frame: the old isGiantLoop ran up to 3 regex tests on every leaf of
+  // every frame (2.6M leaves on the Cabinet file), which was a large
+  // share of the ~1.2s pan frame. Same thresholds, same layer rules.
+  function giantThreshold(layer) {
+    var sh = shortLayerName(layer);
+    if (/^(zero|A-LANDSCAPE|parking prototype surface|c\.l|LH-HARD|H-Parking|BORDERS|0)$/.test(sh)) return 50;
+    if (/MICRODUCT|CAT 6A|CABLE/i.test(sh)) return 100;
+    if (/side walk|sidewalk|parking|median|\bXL\b|EDGE-B1/i.test(sh)) return 300;
+    return 3000;
+  }
   function isGiantLoop(g) {
     if (!g || (g.type !== 'polyline' && g.type !== 'line')) return false;
     if (settings.showGiantLoops) return false;
     var b = entityBounds(g);
     if (!b) return false;
     var maxDim = Math.max(b.maxX - b.minX, b.maxY - b.minY);
-    var sh = shortLayerName(g.layer);
-    if (/^(zero|A-LANDSCAPE|parking prototype surface|c\.l|LH-HARD|H-Parking|BORDERS|0)$/.test(sh)) return maxDim > 50;
-    if (/MICRODUCT|CAT 6A|CABLE/i.test(sh)) return maxDim > 100;
-    if (/side walk|sidewalk|parking|median|\bXL\b|EDGE-B1/i.test(sh)) return maxDim > 300;
-    return maxDim > 3000;
+    return maxDim > giantThreshold(g.layer);
   }
 
-  // ---------- drawing ----------
-  function drawEntity(g) {
-    if (!g || g._deleted) return;
-    if (g.type === 'group') {
-      if (isTooSmall(g)) return;
-      g.items.forEach(drawEntity);
-      return;
+  // ---------- flat leaf list + batched stroke path (v1.8.5) ----------
+  // Pan/zoom on the 29MB Cabinet file ran at ~1.2s per frame (measured
+  // on the real file, villa view s=3.8, Node stub): the render walked
+  // 2.6M leaves through recursive drawEntity calls, ran regexes per
+  // leaf in isGiantLoop, built a color-key string per leaf in
+  // resolveColor, and issued one beginPath+stroke per leaf (719k
+  // stroke() calls per frame). The new path flattens the tree ONCE per
+  // document into flatLeaves (the same leaf objects, draw order
+  // preserved) plus flatOps — the DFS-ordered ops list (leaf objects
+  // + one 'groupOpen' marker per group, carrying the group's bounds,
+  // the max text-glyph reach inside it, and the index just past its
+  // subtree) so the render loop can jump over a whole off-screen or
+  // sub-pixel subtree in O(1), exactly as the old recursive drawEntity
+  // pruned too-small groups. It precomputes per leaf the giant-loop
+  // threshold (_giantMax) and the color-cache key (_ckey), and draws
+  // all linework into a handful of paths — one stroke per run of
+  // consecutive same-color leaves. Visual output is identical: batching only merges
+  // strokes of the same color, and order is preserved (each stroke
+  // happens at the same point in the sequence); a circle still starts
+  // its own subpath (moveTo to the arc start, so no stray line joins
+  // it to the previous leaf). Text still draws per leaf (fillText
+  // cannot join a stroke path). The list is rebuilt whenever the
+  // document changes or an edit adds/removes entities (flatDirty);
+  // in-place geometry moves keep the same objects, so they need no
+  // rebuild — _box is recomputed lazily as before.
+  var flatLeaves = null;
+  var flatOps = null;
+  var flatDirty = true;
+  function buildFlatLeaves() {
+    var list = [];
+    var ops = [];
+    var stack = []; // open group frames: { idx, textExt }
+    function enterGroup(g) {
+      var marker = { type: 'groupOpen', box: g._box || entityBounds(g), textExt: 0, end: 0 };
+      stack.push({ idx: ops.length, textExt: 0 });
+      ops.push(marker);
+      (g.items || []).forEach(walk);
+      var fr = stack.pop();
+      marker.end = ops.length; // first index after the subtree
+      marker.textExt = fr.textExt;
+      if (stack.length) {
+        var parent = stack[stack.length - 1];
+        if (fr.textExt > parent.textExt) parent.textExt = fr.textExt;
+      }
     }
-    if (state.hiddenLayers[g.layer]) return;
-    if (isTooSmall(g)) return;
-    if (isGiantLoop(g)) return;
-    ctx.strokeStyle = resolveColor(g);
-    ctx.fillStyle = resolveColor(g);
+    function walk(g) {
+      if (!g) return;
+      if (g.type === 'group') { enterGroup(g); return; }
+      g._giantMax = giantThreshold(g.layer);
+      g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+      if (g.type === 'text') {
+        // Glyph extent for culling: text bounds are just the anchor
+        // point, but the glyphs extend from it — precompute the reach
+        // (longest line × ~0.65em + one line height) so labels near the
+        // viewport edge are not wrongly culled.
+        var ml = 0;
+        (g.str || '').split('\n').forEach(function (ln) { if (ln.length > ml) ml = ln.length; });
+        g._textExt = ml * 0.65 * (g.h || 0) + (g.h || 0);
+        if (stack.length) {
+          var top = stack[stack.length - 1];
+          if (g._textExt > top.textExt) top.textExt = g._textExt;
+        }
+      }
+      list.push(g);
+      ops.push(g);
+    }
+    (state.doc && state.doc.entities ? state.doc.entities : []).forEach(walk);
+    flatLeaves = list;
+    flatOps = ops;
+    flatDirty = false;
+    return list;
+  }
+  function drawFlatLeaves(x0, y0, x1, y1) {
+    if (flatDirty || !flatLeaves) buildFlatLeaves();
+    var ops = flatOps;
+    if (!ops || !ops.length) return;
+    var showGiants = settings.showGiantLoops;
+    var sdp = state.scale * dpr;
+    var tooSmallT = 1.5 / sdp;
     ctx.lineWidth = lineWidth();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    if (g.type === 'line') {
-      ctx.beginPath();
-      ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
-      ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
-      ctx.stroke();
-    } else if (g.type === 'polyline') {
-      if (!g.points || g.points.length < 2) return;
-      var pts = g.points, n = pts.length;
-      // LOD: at low zoom, consecutive points are sub-pixel apart. Draw a
-      // subset — at most ~1 point per screen pixel along the polyline's
-      // extent — so a 100k-point polyline costs ~1k lineTo calls, not 100k.
-      // Zooming in raises the stride back to 1 (full detail).
-      var step = 1;
-      if (n > 100) {
-        var b = g._box || entityBounds(g);
-        if (b) {
+    var curColor = null, pathOpen = false;
+    function flush() { if (pathOpen) { ctx.stroke(); pathOpen = false; } }
+    for (var i = 0; i < ops.length; i++) {
+      var op = ops[i];
+      if (op.type === 'groupOpen') {
+        // Whole-subtree pruning, as the old recursive drawEntity did:
+        // skip a group whose (text-extent-expanded) bounds are
+        // sub-pixel at this zoom, or — fastRender on — entirely
+        // off-screen. Jumping op.end skips the subtree in O(1).
+        var gb = op.box;
+        if (gb) {
+          var gex = op.textExt || 0;
+          var gTooSmall = (gb.maxX - gb.minX + 2 * gex) < tooSmallT && (gb.maxY - gb.minY + 2 * gex) < tooSmallT;
+          var gOutside = settings.fastRender && (gb.maxX + gex < x0 || gb.minX - gex > x1 || gb.maxY + gex < y0 || gb.minY - gex > y1);
+          if (gTooSmall || gOutside) { i = op.end - 1; continue; }
+        }
+        continue;
+      }
+      var g = op;
+      if (!g || g._deleted) continue;
+      if (state.hiddenLayers[g.layer]) continue;
+      // restoreEntity() wipes per-leaf caches on the entities it
+      // touches — recompute them here if a leaf ever lost them, so a
+      // missing cache can never draw a giant loop or the wrong color.
+      if (g._giantMax === undefined) g._giantMax = giantThreshold(g.layer);
+      if (g._ckey === undefined) g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+      var b = g._box || entityBounds(g);
+      if (!b) continue;
+      // viewport culling only when fastRender is on — with it off the
+      // old path drew everything (canvas clipping hid the rest); keep
+      // that behavior exactly. Text is culled by its glyph extent, not
+      // its anchor point: glyphs extend from the anchor, so a label
+      // anchored just outside the viewport can still be visible.
+      if (settings.fastRender) {
+        if (g.type === 'text') {
+          var tw = g._textExt;
+          if (tw === undefined) {
+            var ml2 = 0;
+            (g.str || '').split('\n').forEach(function (ln) { if (ln.length > ml2) ml2 = ln.length; });
+            tw = g._textExt = ml2 * 0.65 * (g.h || 0) + (g.h || 0);
+          }
+          if (b.maxX + tw < x0 || b.minX - tw > x1 || b.maxY + tw < y0 || b.minY - tw > y1) continue;
+        } else if (b.maxX < x0 || b.minX > x1 || b.maxY < y0 || b.minY > y1) continue;
+      }
+      if (g.type === 'text') {
+        if (g.h < 1.5 / sdp) continue;
+        var tc = colorCache[g._ckey];
+        if (tc === undefined) { tc = resolveColor(g); colorCache[g._ckey] = tc; }
+        flush();
+        var fs = Math.max(9, g.h * sdp);
+        ctx.font = fs + 'px sans-serif';
+        ctx.fillStyle = tc;
+        ctx.save();
+        ctx.translate(w2sx(g.x), w2sy(g.y));
+        ctx.rotate(-(g.rot * Math.PI) / 180);
+        ctx.textBaseline = 'alphabetic';
+        g.str.split('\n').forEach(function (line, k) {
+          ctx.fillText(line, 0, k * fs * 1.2);
+        });
+        ctx.restore();
+        continue;
+      }
+      if (g.type !== 'point') {
+        if ((b.maxX - b.minX) < tooSmallT && (b.maxY - b.minY) < tooSmallT) continue;
+      }
+      if (!showGiants && (g.type === 'polyline' || g.type === 'line')) {
+        if (Math.max(b.maxX - b.minX, b.maxY - b.minY) > g._giantMax) continue;
+      }
+      var c = colorCache[g._ckey];
+      if (c === undefined) { c = resolveColor(g); colorCache[g._ckey] = c; }
+      if (c !== curColor) {
+        flush();
+        ctx.strokeStyle = c;
+        curColor = c;
+        ctx.beginPath();
+        pathOpen = true;
+      }
+      if (g.type === 'line') {
+        ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
+        ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
+      } else if (g.type === 'polyline') {
+        if (!g.points || g.points.length < 2) continue;
+        var pts = g.points, n = pts.length;
+        // LOD: at low zoom, consecutive points are sub-pixel apart. Draw
+        // a subset — at most ~1 point per screen pixel along the
+        // polyline's extent — so a 100k-point polyline costs ~1k lineTo
+        // calls, not 100k. Zooming in raises the stride back to 1.
+        var step = 1;
+        if (n > 100) {
           var ext = Math.max(b.maxX - b.minX, b.maxY - b.minY);
-          var screenPx = ext * state.scale * dpr;
+          var screenPx = ext * sdp;
           if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
         }
+        for (var k = 0; k < n; k += step) {
+          if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+          else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+        }
+        // always end at the last point so the line reaches its true end
+        if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
+        if (g.closed) ctx.closePath();
+      } else if (g.type === 'circle') {
+        var cx = w2sx(g.cx), cy = w2sy(g.cy), r = Math.max(0.5, g.r * sdp);
+        ctx.moveTo(cx + r, cy);
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      } else if (g.type === 'point') {
+        var s = 3 * dpr;
+        var x = w2sx(g.x), y = w2sy(g.y);
+        ctx.moveTo(x - s, y); ctx.lineTo(x + s, y);
+        ctx.moveTo(x, y - s); ctx.lineTo(x, y + s);
       }
-      ctx.beginPath();
-      for (var k = 0; k < n; k += step) {
-        if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
-        else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
-      }
-      // always end at the last point so the line reaches its true end
-      if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
-      if (g.closed) ctx.closePath();
-      ctx.stroke();
-    } else if (g.type === 'circle') {
-      ctx.beginPath();
-      ctx.arc(w2sx(g.cx), w2sy(g.cy), Math.max(0.5, g.r * state.scale * dpr), 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (g.type === 'text') {
-      var fs = Math.max(9, g.h * state.scale * dpr);
-      ctx.font = fs + 'px sans-serif';
-      ctx.save();
-      ctx.translate(w2sx(g.x), w2sy(g.y));
-      ctx.rotate(-(g.rot * Math.PI) / 180);
-      ctx.textBaseline = 'alphabetic';
-      g.str.split('\n').forEach(function (line, k) {
-        ctx.fillText(line, 0, k * fs * 1.2);
-      });
-      ctx.restore();
-    } else if (g.type === 'point') {
-      var s = 3 * dpr;
-      var x = w2sx(g.x), y = w2sy(g.y);
-      ctx.beginPath();
-      ctx.moveTo(x - s, y); ctx.lineTo(x + s, y);
-      ctx.moveTo(x, y - s); ctx.lineTo(x, y + s);
-      ctx.stroke();
     }
+    flush();
   }
 
   function drawGrid() {
@@ -1103,10 +1241,9 @@
     drawGrid();
     if (state.doc) {
       var x0 = s2wx(0), y0 = s2wy(r.height), x1 = s2wx(r.width), y1 = s2wy(0);
-      state.doc.entities.forEach(function (g) {
-        if (settings.fastRender && !entityVisible(g, x0, y0, x1, y1)) return;
-        drawEntity(g);
-      });
+      // batched flat path (v1.8.5): one flat leaf list, one stroke per
+      // color run — replaces the old per-leaf drawEntity recursion.
+      drawFlatLeaves(x0, y0, x1, y1);
       // sub-pixel detail: at overview zoom the plan is millions of tiny
       // entities that the normal path skips — plot them as pixels
       drawTinyPixels(x0, y0, x1, y1);
@@ -1141,6 +1278,7 @@
   function loadDoc(doc, name, opts) {
     opts = opts || {};
     state.doc = doc;
+    flatDirty = true; // new document — rebuild the flat leaf list on next render
     state.fileName = name || t('untitled');
     state.fileSize = opts.size || 0;
     // Cache every entity's bounds once (cheap math, one pass) so per-frame
@@ -2783,6 +2921,7 @@
       state.doc.entities.push(e);
       action.added.push(e);
     });
+    flatDirty = true; // added entities are not in the flat leaf list yet
     pushUndo(action);
   }
 
@@ -2854,6 +2993,7 @@
     applyAction(a, true);
     state.redoStack.push(a);
     updateUndoButtons();
+    flatDirty = true; // undo can add/remove entities or restore geometry
     render();
   }
   function doRedo() {
@@ -2862,6 +3002,7 @@
     applyAction(a, false);
     state.undoStack.push(a);
     updateUndoButtons();
+    flatDirty = true; // redo can add/remove entities or restore geometry
     render();
   }
   document.getElementById('btnUndo').addEventListener('click', doUndo);
@@ -3492,7 +3633,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.4', code: 40 };
+  var APP_VERSION = { version: '1.8.5', code: 41 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -3542,6 +3683,79 @@
     checkForUpdates(true);
   });
 
+  // ---------- splash screen (v1.8.5) ----------
+  // Shows once at launch for ~1.5s, then fades. It is only an overlay:
+  // the app initializes underneath, so nothing is delayed — hiding it
+  // just reveals the already-ready home screen. Our branding only:
+  // the SC Fast View artwork, the app name and a short tagline.
+  function hideSplash() {
+    var s = document.getElementById('splash');
+    if (!s) return;
+    s.classList.add('hide');
+    setTimeout(function () { s.classList.add('done'); }, 500);
+  }
+
+  // ---------- side drawer menu (v1.8.5) ----------
+  // Slide-in menu from the start side (right in RTL Arabic, left in
+  // LTR English/French), like the reference screenshot's pattern —
+  // but with OUR items only: files, settings, about, language and
+  // update check. No login/upgrade/earn items: this app has none.
+  function openDrawer() {
+    var d = document.getElementById('drawer');
+    if (!d) return;
+    // highlight the item for the screen we are on
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('.drawer-item').forEach(function (b) {
+        var a = b.getAttribute('data-drawer');
+        b.classList.toggle('active', a === state.screen ||
+          (a === 'settings' && state.screen === 'settings'));
+      });
+    }
+    d.classList.add('open');
+    var o = document.getElementById('drawerOverlay');
+    if (o) o.classList.add('open');
+  }
+  function closeDrawer() {
+    var d = document.getElementById('drawer');
+    if (d) d.classList.remove('open');
+    var o = document.getElementById('drawerOverlay');
+    if (o) o.classList.remove('open');
+  }
+  function scrollSettingsTo(key) {
+    // scroll the settings group with this data-i18n key into view
+    setTimeout(function () {
+      if (typeof document.querySelectorAll !== 'function') return;
+      var els = document.querySelectorAll('[data-i18n="' + key + '"]');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.closest && el.closest('#screenSettings')) {
+          if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          break;
+        }
+      }
+    }, 60);
+  }
+  function drawerAction(action) {
+    closeDrawer();
+    if (action === 'home') showScreen('home');
+    else if (action === 'settings') showScreen('settings');
+    else if (action === 'about') { showScreen('settings'); scrollSettingsTo('groupAbout'); }
+    else if (action === 'language') { showScreen('settings'); scrollSettingsTo('groupLanguage'); }
+    else if (action === 'update') checkForUpdates(true);
+  }
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('.btnMenu').forEach(function (b) {
+      b.addEventListener('click', openDrawer);
+    });
+    document.querySelectorAll('.drawer-item').forEach(function (b) {
+      b.addEventListener('click', function () { drawerAction(b.getAttribute('data-drawer')); });
+    });
+  }
+  var btnCloseDrawerEl = document.getElementById('btnCloseDrawer');
+  if (btnCloseDrawerEl) btnCloseDrawerEl.addEventListener('click', closeDrawer);
+  var drawerOverlayEl = document.getElementById('drawerOverlay');
+  if (drawerOverlayEl) drawerOverlayEl.addEventListener('click', closeDrawer);
+
   // ---------- init ----------
   applyLanguage(); // sets lang/dir + all static labels before first paint
   applySettingsUI();
@@ -3550,6 +3764,7 @@
   showScreen('home');
   checkForUpdates(false);
   checkIntentFile(); // open a DWG/DXF shared with the app from another app
+  setTimeout(hideSplash, 1500); // splash fades ~1.5s after launch
 
   // Debug handle for automated checks (harmless in production).
   window.__scfv = {
@@ -3560,10 +3775,14 @@
     startRecordingAt: startRecordingAt, setMeasureUnit: setMeasureUnit,
     checkIntentFile: checkIntentFile, loadDWG: loadDWG, loadDXF: loadDXF, ensureSearchIndex: ensureSearchIndex,
     entityBounds: entityBounds, isTooSmall: isTooSmall, requestRender: requestRender,
+    giantThreshold: giantThreshold,
     showFileInfo: showFileInfo, closeInfoSheet: closeInfoSheet, buildInfoSheet: buildInfoSheet,
     drawTinyPixels: drawTinyPixels, cssToRgb: cssToRgb, fitView: fitView,
     setLanguage: setLanguage, applyLanguage: applyLanguage, t: t, settings: settings,
     isLayersPanelDirty: function () { return layersPanelDirty; },
-    editGeom: editGeom, setEditSub: setEditSub, applyGeomEdit: applyGeomEdit
+    editGeom: editGeom, setEditSub: setEditSub, applyGeomEdit: applyGeomEdit,
+    openDrawer: openDrawer, closeDrawer: closeDrawer, drawerAction: drawerAction,
+    hideSplash: hideSplash, buildFlatLeaves: buildFlatLeaves,
+    isFlatDirty: function () { return flatDirty; }
   };
 })();
