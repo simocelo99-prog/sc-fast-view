@@ -1600,13 +1600,54 @@
   function loadDWG(arrayBuffer, name, opts) {
     opts = opts || {};
     showLoading(name, opts.size || arrayBuffer.byteLength);
+    // v1.8.11: hash the file, then try the geometry cache — the same
+    // bytes (hash + size) open from the saved copy instead of
+    // converting again. Any cache failure falls back to converting;
+    // the open never fails because of the cache.
+    setLoadingProgress(5, 'loadStageHash');
+    sha256Hex(arrayBuffer).then(function (hash) {
+      if (!hash) { convertDWG(arrayBuffer, name, opts, null); return; }
+      setLoadingProgress(10, 'loadStageHash');
+      geomCacheGet(hash, arrayBuffer.byteLength).then(function (rec) {
+        if (rec) {
+          setLoadingProgress(12, 'loadStageCache');
+          var doc = null;
+          try { doc = DWG.deserializeDoc(rec.data); } catch (e) { doc = null; }
+          if (doc) {
+            setLoadingProgress(70, 'loadStageCache');
+            setLoadingProgress(88, 'loadStageView');
+            loadDoc(doc, name, { save: opts.save, size: opts.size || arrayBuffer.byteLength, saveData: arrayBuffer, isDwg: true });
+            return;
+          }
+          // Corrupt cache entry: drop it and convert (never fail the open).
+          geomCacheDelete(hash);
+        }
+        convertDWG(arrayBuffer, name, opts, hash);
+      });
+    });
+  }
+  function convertDWG(arrayBuffer, name, opts, hash) {
     setLoadingProgress(10, 'loadStageEngine');
     // Let the loading overlay paint before the heavy parse blocks the thread.
     requestAnimationFrame(function () {
       setTimeout(function () {
         DWG.open(arrayBuffer, dwgProgress).then(function (doc) {
+          // Serialize the converted geometry BEFORE the first frame,
+          // so the cache always holds the file as converted — never a
+          // user-edited copy (edits are session-only, but the save
+          // runs 1.5s after open, when an edit could already exist).
+          var cacheBuf = null;
+          if (hash) {
+            try {
+              setLoadingProgress(85, 'loadStageCacheSave');
+              cacheBuf = DWG.serializeDoc(doc);
+            } catch (e) { cacheBuf = null; }
+          }
           setLoadingProgress(88, 'loadStageView');
           loadDoc(doc, name, { save: opts.save, size: opts.size || arrayBuffer.byteLength, saveData: arrayBuffer, isDwg: true });
+          if (cacheBuf) {
+            setTimeout(function () { geomCachePut(hash, arrayBuffer.byteLength, name, cacheBuf); }, 1500);
+          }
           if (doc.dwgStats && doc.dwgStats.skipped && Object.keys(doc.dwgStats.skipped).length) {
             showInfo(t('openedPartial', { name: name }));
           }
@@ -1696,7 +1737,7 @@
   var idb = null;
   function openDB() {
     return new Promise(function (resolve) {
-      var req = indexedDB.open('scfastview', 3);
+      var req = indexedDB.open('scfastview', 4);
       req.onupgradeneeded = function () {
         var db = req.result;
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'name' });
@@ -1705,9 +1746,127 @@
         if (!db.objectStoreNames.contains('wasm')) db.createObjectStore('wasm', { keyPath: 'name' });
         // 'markups' holds the user's notes, freehand and dimensions per file.
         if (!db.objectStoreNames.contains('markups')) db.createObjectStore('markups', { keyPath: 'name' });
+        // v1.8.11 geometry cache: 'geomcache' holds the converted doc
+        // (binary, keyed by file hash) and 'geommeta' holds one small
+        // record per cached file (sizes + savedAt) so LRU eviction can
+        // total the cache without reading the big payloads.
+        if (!db.objectStoreNames.contains('geomcache')) db.createObjectStore('geomcache', { keyPath: 'hash' });
+        if (!db.objectStoreNames.contains('geommeta')) db.createObjectStore('geommeta', { keyPath: 'hash' });
       };
       req.onsuccess = function () { idb = req.result; resolve(true); };
       req.onerror = function () { resolve(false); };
+    });
+  }
+  // ---------- geometry cache (v1.8.11) ----------
+  // First open of a DWG converts it (~33s on the 29MB Cabinet file,
+  // 21.5s of it the LibreDWG convertEx floor — that cannot be removed).
+  // The converted geometry is then saved here, keyed by the file's
+  // content hash + size, so later opens load from the saved copy in
+  // seconds. A changed file (hash mismatch) reconverts — stale
+  // geometry is never served. The cache holds geometry ONLY: the
+  // measurement report stays in localStorage, untouched.
+  // Every function resolves, never rejects: a cache failure must never
+  // break opening — the caller falls back to converting.
+  var GEOM_CACHE_MAX_BYTES = 500 * 1024 * 1024;
+  function sha256Hex(buf) {
+    try {
+      if (typeof crypto === 'undefined' || !crypto.subtle || !crypto.subtle.digest) return Promise.resolve(null);
+      return crypto.subtle.digest('SHA-256', buf).then(function (d) {
+        var b = new Uint8Array(d);
+        var s = '';
+        for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+        return s;
+      }).catch(function () { return null; });
+    } catch (e) { return Promise.resolve(null); }
+  }
+  // The test harness's in-memory IndexedDB keys records by rec.name,
+  // real IndexedDB by the keyPath ('hash') — the record carries both
+  // so the same code works in both.
+  function geomCacheGet(hash, size) {
+    return new Promise(function (resolve) {
+      if (!idb || !hash) { resolve(null); return; }
+      try {
+        var req = idb.transaction('geomcache', 'readonly').objectStore('geomcache').get(hash);
+        req.onsuccess = function () {
+          var rec = req.result;
+          if (!rec || rec.format !== DWG.CACHE_FORMAT || rec.size !== size || !rec.data) resolve(null);
+          else resolve(rec);
+        };
+        req.onerror = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function geomCacheDelete(hash) {
+    if (!idb || !hash) return;
+    try { idb.transaction('geomcache', 'readwrite').objectStore('geomcache').delete(hash); } catch (e) { /* ignore */ }
+    try { idb.transaction('geommeta', 'readwrite').objectStore('geommeta').delete(hash); } catch (e) { /* ignore */ }
+  }
+  function geomCacheEnforceCap() {
+    if (!idb) return Promise.resolve(0);
+    return new Promise(function (resolve) {
+      try {
+        var req = idb.transaction('geommeta', 'readonly').objectStore('geommeta').getAll();
+        req.onsuccess = function () {
+          var metas = (req.result || []).slice().sort(function (a, b) { return (a.savedAt || 0) - (b.savedAt || 0); });
+          var total = 0;
+          metas.forEach(function (m) { total += m.cacheBytes || 0; });
+          var i = 0;
+          while (total > GEOM_CACHE_MAX_BYTES && i < metas.length) {
+            total -= metas[i].cacheBytes || 0;
+            geomCacheDelete(metas[i].hash);
+            i++;
+          }
+          resolve(total);
+        };
+        req.onerror = function () { resolve(0); };
+      } catch (e) { resolve(0); }
+    });
+  }
+  function geomCachePut(hash, size, fileName, dataBuf) {
+    if (!idb || !hash || !dataBuf) return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      try {
+        var now = Date.now();
+        var rec = { hash: hash, name: hash, fileName: fileName, size: size, cacheBytes: dataBuf.byteLength, savedAt: now, format: DWG.CACHE_FORMAT, data: dataBuf };
+        var meta = { hash: hash, name: hash, fileName: fileName, size: size, cacheBytes: dataBuf.byteLength, savedAt: now };
+        var tx = idb.transaction(['geomcache', 'geommeta'], 'readwrite');
+        tx.objectStore('geomcache').put(rec);
+        // Resolve off the meta put's own success (not tx.oncomplete —
+        // the in-memory test IndexedDB never fires it); eviction runs
+        // after and never blocks the resolve.
+        var putReq = tx.objectStore('geommeta').put(meta);
+        putReq.onsuccess = function () { geomCacheEnforceCap().then(function () { resolve(true); }); };
+        putReq.onerror = function () { resolve(false); };
+      } catch (e) { resolve(false); }
+    });
+  }
+  function geomCacheSize() {
+    if (!idb) return Promise.resolve(0);
+    return new Promise(function (resolve) {
+      try {
+        var req = idb.transaction('geommeta', 'readonly').objectStore('geommeta').getAll();
+        req.onsuccess = function () {
+          var total = 0;
+          (req.result || []).forEach(function (m) { total += m.cacheBytes || 0; });
+          resolve(total);
+        };
+        req.onerror = function () { resolve(0); };
+      } catch (e) { resolve(0); }
+    });
+  }
+  function geomCacheClear() {
+    if (!idb) return Promise.resolve(0);
+    return geomCacheSize().then(function (freed) {
+      try { idb.transaction('geomcache', 'readwrite').objectStore('geomcache').clear(); } catch (e) { /* ignore */ }
+      try { idb.transaction('geommeta', 'readwrite').objectStore('geommeta').clear(); } catch (e) { /* ignore */ }
+      return freed;
+    });
+  }
+  function refreshCacheSizeLabel() {
+    var el = document.getElementById('cacheSizeLabel');
+    if (!el) return;
+    geomCacheSize().then(function (n) {
+      el.textContent = t('cacheSub') + ' — ' + t('cacheSizeText', { size: n ? fmtSize(n) : t('cacheEmpty') });
     });
   }
   // Save the current file's markups (notes, strokes, dimensions, arrows,
@@ -4269,6 +4428,7 @@
     document.getElementById('optShowGiantLoops').checked = settings.showGiantLoops;
     document.getElementById('versionLabel').textContent = t('currentVersion', { v: APP_VERSION.version });
     buildUtpPicker();
+    refreshCacheSizeLabel();
   }
   // Language picker in Settings (v1.8.1): العربية / English / Français.
   // Applies immediately — no restart — via applyLanguage().
@@ -4318,7 +4478,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.10', code: 46 };
+  var APP_VERSION = { version: '1.8.11', code: 47 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4366,6 +4526,15 @@
   });
   document.getElementById('btnCheckUpdate').addEventListener('click', function () {
     checkForUpdates(true);
+  });
+  // v1.8.11: clear the geometry cache (saved copies for fast opening).
+  // Only the cache is touched — the file library, markups and the
+  // measurement reports stay exactly as they are.
+  document.getElementById('btnClearFileCache').addEventListener('click', function () {
+    geomCacheClear().then(function () {
+      showHomeToast(t('cacheCleared'));
+      refreshCacheSizeLabel();
+    });
   });
 
   // ---------- splash screen (v1.8.5) ----------
@@ -4483,6 +4652,10 @@
     effectiveAci: effectiveAci, filterPasses: filterPasses,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
     buildUtpPicker: buildUtpPicker, buildLayersPanel: buildLayersPanel,
+    sha256Hex: sha256Hex, geomCacheGet: geomCacheGet, geomCachePut: geomCachePut,
+    geomCacheDelete: geomCacheDelete, geomCacheClear: geomCacheClear,
+    geomCacheSize: geomCacheSize, geomCacheEnforceCap: geomCacheEnforceCap,
+    refreshCacheSizeLabel: refreshCacheSizeLabel,
     flatLeaves: function () { if (flatDirty || !flatLeaves) buildFlatLeaves(); return flatLeaves; },
     isFlatDirty: function () { return flatDirty; }
   };

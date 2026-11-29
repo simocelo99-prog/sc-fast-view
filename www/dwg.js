@@ -753,7 +753,193 @@
     });
   }
 
-  root.DWG = { open: open };
+  // ---- geometry cache codec (v1.8.11) ----
+  // The mapped doc is too big for JSON (the 29MB Cabinet file throws
+  // "Invalid string length" in JSON.stringify — 2.6M leaves). This
+  // compact binary format is the cache payload instead: ~160MB for the
+  // Cabinet file, serialize ~2.5s / deserialize ~3s in Node, exact
+  // round-trip (f64 coordinates, no quantization). _box is NOT stored:
+  // it is fully determined by the geometry (min/max of the points),
+  // so the reader recomputes it with the same math as entityBounds —
+  // the load path then finds every _box already present.
+  // Layout (little-endian): magic 'SCFV', u32 format, u32 layerCount,
+  // layers (name, i32 color, u8 frozen, u8 off), bounds 4xf64,
+  // savedView (u8 present + 4xf64), dwgStats (u32 total, u32 unknown,
+  // u32 skippedCount + key/value pairs), u32 entityCount, then
+  // entities recursively: u8 tag (1 line, 2 polyline, 3 circle,
+  // 4 text, 5 point, 6 group), u16 layerIndex, i16 color, then the
+  // type payload (polyline: u8 closed, u32 pointCount, f64 pairs;
+  // text: 4xf64 + u32 byteLen + utf8; group: u32 itemCount + items).
+  var CACHE_FORMAT = 1;
+  var _TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : null;
+  var _TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
+  function serializeDoc(d) {
+    if (!_TE) throw new Error('TextEncoder unavailable');
+    var layerIdx = new Map((d.layers || []).map(function (l, i) { return [l.name, i]; }));
+    function strBytes(s) { return _TE.encode(s || ''); }
+    var size = 4 + 4 + 4;
+    (d.layers || []).forEach(function (l) { size += 4 + strBytes(l.name || '').length + 4 + 1 + 1; });
+    size += 32 + 1 + (d.savedView ? 32 : 0) + 4 + 4 + 4;
+    var sk = Object.keys((d.dwgStats && d.dwgStats.skipped) || {});
+    sk.forEach(function (k) { size += 4 + strBytes(k).length + 4; });
+    size += 4;
+    function entSize(g) {
+      var n = 1 + 2 + 2;
+      if (g.type === 'line') return n + 32;
+      if (g.type === 'polyline') return n + 1 + 4 + g.points.length * 16;
+      if (g.type === 'circle') return n + 24;
+      if (g.type === 'text') return n + 32 + 4 + strBytes(g.str || '').length;
+      if (g.type === 'point') return n + 16;
+      if (g.type === 'group') {
+        var s = n + 4;
+        g.items.forEach(function (it) { s += entSize(it); });
+        return s;
+      }
+      throw new Error('serializeDoc: unknown type ' + g.type);
+    }
+    (d.entities || []).forEach(function (g) { size += entSize(g); });
+    var buf = new ArrayBuffer(size);
+    var v = new DataView(buf);
+    var o = 0;
+    function wU8(x) { v.setUint8(o, x); o += 1; }
+    function wU16(x) { v.setUint16(o, x, true); o += 2; }
+    function wI16(x) { v.setInt16(o, x, true); o += 2; }
+    function wU32(x) { v.setUint32(o, x >>> 0, true); o += 4; }
+    function wF64(x) { v.setFloat64(o, x, true); o += 8; }
+    function wStr(s) { var b = strBytes(s); wU32(b.length); new Uint8Array(buf, o, b.length).set(b); o += b.length; }
+    v.setUint8(0, 83); v.setUint8(1, 67); v.setUint8(2, 70); v.setUint8(3, 86); o = 4; // 'SCFV'
+    wU32(CACHE_FORMAT);
+    wU32((d.layers || []).length);
+    (d.layers || []).forEach(function (l) {
+      wStr(l.name || '');
+      v.setInt32(o, l.color || 0, true); o += 4;
+      wU8(l.frozen ? 1 : 0); wU8(l.off ? 1 : 0);
+    });
+    wF64(d.bounds.minX); wF64(d.bounds.minY); wF64(d.bounds.maxX); wF64(d.bounds.maxY);
+    if (d.savedView) { wU8(1); wF64(d.savedView.cx); wF64(d.savedView.cy); wF64(d.savedView.height); wF64(d.savedView.aspect || 0); }
+    else wU8(0);
+    var st = d.dwgStats || {};
+    wU32(st.total || 0); wU32(st.unknownEntityCount || 0);
+    wU32(sk.length);
+    sk.forEach(function (k) { wStr(k); wU32(st.skipped[k] || 0); });
+    wU32((d.entities || []).length);
+    function wEnt(g) {
+      var li = layerIdx.get(g.layer);
+      var col = (g.color === undefined || g.color === null) ? 256 : g.color;
+      if (g.type === 'line') { wU8(1); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x1); wF64(g.y1); wF64(g.x2); wF64(g.y2); }
+      else if (g.type === 'polyline') {
+        wU8(2); wU16(li === undefined ? 0 : li); wI16(col);
+        wU8(g.closed ? 1 : 0); wU32(g.points.length);
+        for (var i = 0; i < g.points.length; i++) { wF64(g.points[i][0]); wF64(g.points[i][1]); }
+      }
+      else if (g.type === 'circle') { wU8(3); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.cx); wF64(g.cy); wF64(g.r); }
+      else if (g.type === 'text') { wU8(4); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x); wF64(g.y); wF64(g.h); wF64(g.rot || 0); wStr(g.str || ''); }
+      else if (g.type === 'point') { wU8(5); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x); wF64(g.y); }
+      else if (g.type === 'group') { wU8(6); wU16(li === undefined ? 0 : li); wI16(col); wU32(g.items.length); for (var j = 0; j < g.items.length; j++) wEnt(g.items[j]); }
+      else throw new Error('serializeDoc: unknown type ' + g.type);
+    }
+    (d.entities || []).forEach(wEnt);
+    if (o !== size) throw new Error('serializeDoc: size mismatch ' + o + ' vs ' + size);
+    return buf;
+  }
+  function deserializeDoc(arrayBuffer) {
+    if (!_TD) throw new Error('TextDecoder unavailable');
+    if (!arrayBuffer || !(arrayBuffer instanceof ArrayBuffer)) throw new Error('deserializeDoc needs an ArrayBuffer');
+    var v = new DataView(arrayBuffer);
+    var o = 0;
+    function rU8() { var x = v.getUint8(o); o += 1; return x; }
+    function rU16() { var x = v.getUint16(o, true); o += 2; return x; }
+    function rI16() { var x = v.getInt16(o, true); o += 2; return x; }
+    function rU32() { var x = v.getUint32(o, true); o += 4; return x; }
+    function rF64() { var x = v.getFloat64(o, true); o += 8; return x; }
+    function rStr() { var n = rU32(); var s = _TD.decode(new Uint8Array(arrayBuffer, o, n)); o += n; return s; }
+    if (arrayBuffer.byteLength < 8 || v.getUint8(0) !== 83 || v.getUint8(1) !== 67 || v.getUint8(2) !== 70 || v.getUint8(3) !== 86) throw new Error('bad cache magic');
+    o = 4;
+    var version = rU32();
+    if (version !== CACHE_FORMAT) throw new Error('unsupported cache format ' + version);
+    var nLayers = rU32();
+    var layers = [];
+    var layerMap = {};
+    for (var i = 0; i < nLayers; i++) {
+      var name = rStr();
+      var color = v.getInt32(o, true); o += 4;
+      var l = { name: name, color: color, frozen: !!rU8(), off: !!rU8() };
+      layers.push(l); layerMap[name] = l;
+    }
+    var bounds = { minX: rF64(), minY: rF64(), maxX: rF64(), maxY: rF64() };
+    var savedView = null;
+    if (rU8()) savedView = { cx: rF64(), cy: rF64(), height: rF64(), aspect: rF64() };
+    var total = rU32(), unknown = rU32();
+    var nSk = rU32();
+    var skipped = {};
+    for (var k = 0; k < nSk; k++) skipped[rStr()] = rU32();
+    var nEnt = rU32();
+    function boxOf(g) {
+      if (g.type === 'line') return { minX: Math.min(g.x1, g.x2), maxX: Math.max(g.x1, g.x2), minY: Math.min(g.y1, g.y2), maxY: Math.max(g.y1, g.y2) };
+      if (g.type === 'polyline') {
+        var b = null;
+        for (var q = 0; q < g.points.length; q++) {
+          var p = g.points[q];
+          if (!b) b = { minX: p[0], maxX: p[0], minY: p[1], maxY: p[1] };
+          else {
+            if (p[0] < b.minX) b.minX = p[0];
+            if (p[0] > b.maxX) b.maxX = p[0];
+            if (p[1] < b.minY) b.minY = p[1];
+            if (p[1] > b.maxY) b.maxY = p[1];
+          }
+        }
+        return b;
+      }
+      if (g.type === 'circle') return { minX: g.cx - g.r, maxX: g.cx + g.r, minY: g.cy - g.r, maxY: g.cy + g.r };
+      if (g.type === 'text' || g.type === 'point') return { minX: g.x, maxX: g.x, minY: g.y, maxY: g.y };
+      return null;
+    }
+    function unionBox(a, b) {
+      return { minX: Math.min(a.minX, b.minX), maxX: Math.max(a.maxX, b.maxX), minY: Math.min(a.minY, b.minY), maxY: Math.max(a.maxY, b.maxY) };
+    }
+    function rEnt() {
+      var tag = rU8();
+      var li = rU16();
+      var layer = (layers[li] || layers[0] || { name: '0' }).name;
+      var color = rI16();
+      var g;
+      if (tag === 1) g = { type: 'line', layer: layer, color: color, x1: rF64(), y1: rF64(), x2: rF64(), y2: rF64() };
+      else if (tag === 2) {
+        var closed = !!rU8();
+        var n = rU32();
+        var pts = new Array(n);
+        for (var i = 0; i < n; i++) pts[i] = [rF64(), rF64()];
+        g = { type: 'polyline', layer: layer, color: color, points: pts, closed: closed };
+      }
+      else if (tag === 3) g = { type: 'circle', layer: layer, color: color, cx: rF64(), cy: rF64(), r: rF64() };
+      else if (tag === 4) g = { type: 'text', layer: layer, color: color, x: rF64(), y: rF64(), h: rF64(), rot: rF64(), str: rStr() };
+      else if (tag === 5) g = { type: 'point', layer: layer, color: color, x: rF64(), y: rF64() };
+      else if (tag === 6) {
+        var m = rU32();
+        var items = new Array(m);
+        for (var j = 0; j < m; j++) items[j] = rEnt();
+        g = { type: 'group', layer: layer, color: color, items: items };
+      }
+      else throw new Error('deserializeDoc: unknown tag ' + tag);
+      var b = boxOf(g);
+      if (g.type === 'group') {
+        for (var k = 0; k < g.items.length; k++) {
+          if (g.items[k]._box) b = b ? unionBox(b, g.items[k]._box) : g.items[k]._box;
+        }
+      }
+      if (b) g._box = b;
+      return g;
+    }
+    var entities = new Array(nEnt);
+    for (var e = 0; e < nEnt; e++) entities[e] = rEnt();
+    if (o !== arrayBuffer.byteLength) throw new Error('deserializeDoc: trailing bytes');
+    var out = { entities: entities, layers: layers, layerMap: layerMap, bounds: bounds };
+    if (savedView) out.savedView = savedView;
+    out.dwgStats = { total: total, skipped: skipped, unknownEntityCount: unknown };
+    return out;
+  }
+
+  root.DWG = { open: open, serializeDoc: serializeDoc, deserializeDoc: deserializeDoc, CACHE_FORMAT: CACHE_FORMAT };
   // Test hook (Node harness only): the raw entity mapper, so synthetic
   // entities (HATCH, INSERT, ...) can be verified without a real DWG file.
   root.DWG._test = { mapEntity: mapEntity };
