@@ -110,9 +110,11 @@
     if (state.doc && typeof buildLayersPanel === 'function') buildLayersPanel();
     if (state.doc && infoSheetEl && infoSheetEl.classList.contains('open')) buildInfoSheet();
     if (searchSheetEl && searchSheetEl.classList.contains('open')) runSearch(searchInputViewerEl.value);
-    // measure / dimension / annotate hint line
+    // measure / dimension / cable-measure hint line
     if (state.tool === 'measure' && !state.measurePts.length) measureLabel.textContent = t('tapFirstPoint');
     else if (state.tool === 'measure' && state.measurePts.length >= 2) measureLabel.textContent = t('distContinue', { d: fmtDist(state.measureTotal) });
+    else if (state.tool === 'cablemeasure' && !state.cableMeasured.length) measureLabel.textContent = t('tapCable');
+    else if (state.tool === 'cablemeasure') measureLabel.textContent = t('cableTotal', { d: fmtDist(state.cableTotal), n: state.cableMeasured.length });
     else if (state.tool === 'dimension' && state.dimPending) measureLabel.textContent = t('tapSecondDim');
     else if (state.tool === 'annotate') measureLabel.textContent = t('hint' + state.annotateSub.charAt(0).toUpperCase() + state.annotateSub.slice(1));
     // update banner, if a newer release is pending
@@ -141,6 +143,8 @@
     measureMode: false,
     measurePts: [],
     measureTotal: 0,
+    cableMeasured: [], // entities tapped by the cable-measure tool (v1.8.6)
+    cableTotal: 0,
     selected: null,
     searchHighlight: null,
     screen: 'home',
@@ -149,7 +153,7 @@
     typeFilter: 'all',
     library: [],
     // Professional toolbar tools (like DWG FastView):
-    // null | 'measure' | 'dimension' | 'annotate' | 'draw' | 'edit'
+    // null | 'measure' | 'cablemeasure' | 'dimension' | 'annotate' | 'draw' | 'edit'
     tool: null,
     // Annotation sub-tools (the bar inside Annotation, like the real app):
     // 'sketch' | 'arrow' | 'text' | 'revcloud' | 'recording' | 'image'
@@ -859,6 +863,43 @@
     }
   }
 
+  function drawCableMeasured() {
+    if (!state.cableMeasured.length) return;
+    var sdp = state.scale * dpr;
+    ctx.strokeStyle = '#4F46E5';
+    ctx.lineWidth = 3 * dpr;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    state.cableMeasured.forEach(function (g) {
+      if (!g || g._deleted) return;
+      if (g.type !== 'line' && g.type !== 'polyline') return;
+      ctx.beginPath();
+      if (g.type === 'line') {
+        ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
+        ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
+      } else {
+        var pts = g.points || [], n = pts.length;
+        if (n < 2) return;
+        // Same LOD stride as drawFlatLeaves: a 100k-point giant costs
+        // ~1 lineTo per screen pixel per frame, not 100k.
+        var b = g._box || entityBounds(g);
+        var step = 1;
+        if (n > 100 && b) {
+          var ext = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+          var screenPx = ext * sdp;
+          if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
+        }
+        for (var k = 0; k < n; k += step) {
+          if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+          else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+        }
+        if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
+        if (g.closed) ctx.closePath();
+      }
+      ctx.stroke();
+    });
+  }
+
   function drawSearchHighlight() {
     var h = state.searchHighlight;
     if (!h || Date.now() > h.until) return;
@@ -1249,6 +1290,7 @@
       drawTinyPixels(x0, y0, x1, y1);
     }
     drawMeasure();
+    drawCableMeasured();
     drawSearchHighlight();
     drawOverlays();
   }
@@ -1308,6 +1350,8 @@
     });
     state.measurePts = [];
     state.measureTotal = 0;
+    state.cableMeasured = [];
+    state.cableTotal = 0;
     state.selected = null;
     // fresh markup state for the new file (saved markups load below)
     state.tool = null;
@@ -1970,7 +2014,28 @@
     });
   }
 
-  // ---------- measure & tap ----------
+  // ---------- cable measure (v1.8.6) ----------
+  // Tap ONE cable (line / polyline) and get its TRUE length along its
+  // path, in meters — not a straight line between two points. Arcs
+  // arrive as polylines (dwg.js maps ARC -> arcPointsRad), so the
+  // polyline sum IS the arc length (chord error < 0.02%). Circles are
+  // never cables (manholes, roundabouts) — they return null and are
+  // never picked. No route tracing: the file has no traceable fibre
+  // route (proven V182/V183/V184), so this measures one entity only.
+  function cableLength(g) {
+    if (!g) return null;
+    if (g.type === 'line') return Math.hypot(g.x2 - g.x1, g.y2 - g.y1);
+    if (g.type === 'polyline') {
+      var L = 0;
+      var pts = g.points || [];
+      for (var k = 0; k < pts.length - 1; k++) {
+        L += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+      }
+      return L;
+    }
+    return null;
+  }
+
   function entityLength(g) {
     if (g.type === 'line') return Math.hypot(g.x2 - g.x1, g.y2 - g.y1);
     if (g.type === 'polyline') {
@@ -2023,6 +2088,27 @@
 
   function handleTap(wx, wy) {
     if (!state.doc) return;
+    // --- cable measure: tap one cable, add its true path length ---
+    if (state.tool === 'cablemeasure') {
+      var hit = nearestCable(wx, wy);
+      if (!hit) {
+        // empty tap: add nothing, never pick a wrong entity
+        measureLabel.textContent = t('tapCable');
+        render();
+        return;
+      }
+      var clen = cableLength(hit);
+      if (clen === null || !(clen > 0)) {
+        measureLabel.textContent = t('tapCable');
+        render();
+        return;
+      }
+      state.cableMeasured.push(hit);
+      state.cableTotal += clen;
+      measureLabel.textContent = t('cableTotal', { d: fmtDist(state.cableTotal), n: state.cableMeasured.length });
+      render();
+      return;
+    }
     // --- measure: tap points, chain the total distance ---
     if (state.tool === 'measure') {
       state.measurePts.push([wx, wy]);
@@ -2151,6 +2237,43 @@
       var d = distToEntity(g, wx, wy);
       if (d < bestD) { bestD = d; best = g; }
     });
+    return (best && bestD <= tol) ? best : null;
+  }
+
+  // Nearest LINE or POLYLINE to a tap, using the flat leaf list
+  // (v1.8.5): group boxes prune whole subtrees in O(1) and leaf boxes
+  // prune the rest, so a tap on the 2.6M-leaf Cabinet file stays fast
+  // instead of distance-checking every leaf like nearestEntity does.
+  // Circles / text / points are never cables and are skipped outright.
+  function nearestCable(wx, wy) {
+    if (!state.doc) return null;
+    if (flatDirty || !flatOps) buildFlatLeaves();
+    var tol = 12 / state.scale;
+    var best = null, bestD = Infinity;
+    var ops = flatOps;
+    function boxDist(b) {
+      var dx = 0, dy = 0;
+      if (wx < b.minX) dx = b.minX - wx; else if (wx > b.maxX) dx = wx - b.maxX;
+      if (wy < b.minY) dy = b.minY - wy; else if (wy > b.maxY) dy = wy - b.maxY;
+      return Math.hypot(dx, dy);
+    }
+    for (var i = 0; i < ops.length; i++) {
+      var op = ops[i];
+      if (op.type === 'groupOpen') {
+        // Whole-subtree skip, same idea as drawFlatLeaves: a group whose
+        // bounds are farther than the tap tolerance cannot hold the cable.
+        if (op.box && boxDist(op.box) > tol) { i = op.end - 1; continue; }
+        continue;
+      }
+      var g = op;
+      if (!g || g._deleted) continue;
+      if (state.hiddenLayers[g.layer]) continue;
+      if (g.type !== 'line' && g.type !== 'polyline') continue;
+      var b = g._box || entityBounds(g);
+      if (!b || boxDist(b) > tol) continue;
+      var d = distToEntity(g, wx, wy);
+      if (d < bestD) { bestD = d; best = g; }
+    }
     return (best && bestD <= tol) ? best : null;
   }
 
@@ -2371,10 +2494,20 @@
     if (!state.doc) { showInfo(t('openFirstMeasure')); return; }
     setTool('measure');
   });
+  document.getElementById('btnCableMeasure').addEventListener('click', function () {
+    if (!state.doc) { showInfo(t('openFirstCable')); return; }
+    setTool('cablemeasure');
+  });
   document.getElementById('btnClearMeasure').addEventListener('click', function () {
-    state.measurePts = [];
-    state.measureTotal = 0;
-    measureLabel.textContent = t('tapFirstPoint');
+    if (state.tool === 'cablemeasure') {
+      state.cableMeasured = [];
+      state.cableTotal = 0;
+      measureLabel.textContent = t('tapCable');
+    } else {
+      state.measurePts = [];
+      state.measureTotal = 0;
+      measureLabel.textContent = t('tapFirstPoint');
+    }
     render();
   });
 
@@ -3496,6 +3629,8 @@
     state.measureMode = false;
     state.measurePts = [];
     state.measureTotal = 0;
+    state.cableMeasured = [];
+    state.cableTotal = 0;
     measureLabel.textContent = '';
     state.dimPending = null;
     state.currentStroke = null;
@@ -3514,21 +3649,25 @@
       state.measureMode = true;
       measureLabel.textContent = t('tapFirstPoint');
     }
+    if (tool === 'cablemeasure') {
+      measureLabel.textContent = t('tapCable');
+    }
     if (tool === 'annotate') {
       document.getElementById('annotateBar').classList.remove('hidden');
       setAnnotateSub(state.annotateSub || 'text');
     } else {
       document.getElementById('annotateBar').classList.add('hidden');
     }
-    // unit picker shows only while measuring or dimensioning
-    document.getElementById('unitPicker').classList.toggle('hidden', !(tool === 'measure' || tool === 'dimension'));
+    // unit picker shows only while measuring, cable-measuring or dimensioning
+    document.getElementById('unitPicker').classList.toggle('hidden', !(tool === 'measure' || tool === 'cablemeasure' || tool === 'dimension'));
     document.getElementById('btnAnnotate').classList.toggle('active', tool === 'annotate');
     document.getElementById('btnDraw').classList.toggle('active', tool === 'draw');
     document.getElementById('btnEdit').classList.toggle('active', tool === 'edit');
     document.getElementById('btnMeasure').classList.toggle('active', tool === 'measure');
+    document.getElementById('btnCableMeasure').classList.toggle('active', tool === 'cablemeasure');
     document.getElementById('btnDimension').classList.toggle('active', tool === 'dimension');
     updateDrawPalette();
-    document.getElementById('btnClearMeasure').classList.toggle('hidden', tool !== 'measure');
+    document.getElementById('btnClearMeasure').classList.toggle('hidden', tool !== 'measure' && tool !== 'cablemeasure');
     render();
   }
 
@@ -3633,7 +3772,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.5', code: 41 };
+  var APP_VERSION = { version: '1.8.6', code: 42 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -3783,6 +3922,7 @@
     editGeom: editGeom, setEditSub: setEditSub, applyGeomEdit: applyGeomEdit,
     openDrawer: openDrawer, closeDrawer: closeDrawer, drawerAction: drawerAction,
     hideSplash: hideSplash, buildFlatLeaves: buildFlatLeaves,
+    nearestCable: nearestCable, cableLength: cableLength,
     isFlatDirty: function () { return flatDirty; }
   };
 })();
