@@ -152,6 +152,10 @@
     cableMeasured: [], // entities tapped by the cable-measure tool (v1.8.6)
     cableTotal: 0,
     cableLastAci: null, // effective ACI of the last tapped cable (v1.8.7)
+    cablePreview: null, // v1.8.8: { g, x, y, vertex, d } — the candidate
+    // cable under the finger, shown BEFORE it counts. null when the
+    // finger is up or no cable is within snap range. Never counted.
+    cablePreviewAt: null, // world point the preview was computed at
     selected: null,
     searchHighlight: null,
     screen: 'home',
@@ -948,41 +952,108 @@
     }
   }
 
+  // One cable's path, stroked with the caller's strokeStyle /
+  // lineWidth / dash. Shared by the measured-cable highlight and the
+  // v1.8.8 preview so the two can never drift apart.
+  function strokeCablePath(g) {
+    if (!g || g._deleted) return;
+    if (g.type !== 'line' && g.type !== 'polyline') return;
+    var sdp = state.scale * dpr;
+    ctx.beginPath();
+    if (g.type === 'line') {
+      ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
+      ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
+    } else {
+      var pts = g.points || [], n = pts.length;
+      if (n < 2) return;
+      // Same LOD stride as drawFlatLeaves: a 100k-point giant costs
+      // ~1 lineTo per screen pixel per frame, not 100k.
+      var b = g._box || entityBounds(g);
+      var step = 1;
+      if (n > 100 && b) {
+        var ext = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+        var screenPx = ext * sdp;
+        if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
+      }
+      for (var k = 0; k < n; k += step) {
+        if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+        else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+      }
+      if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
+      if (g.closed) ctx.closePath();
+    }
+    ctx.stroke();
+  }
+
   function drawCableMeasured() {
     if (!state.cableMeasured.length) return;
-    var sdp = state.scale * dpr;
     ctx.strokeStyle = '#4F46E5';
     ctx.lineWidth = 3 * dpr;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
-    state.cableMeasured.forEach(function (g) {
-      if (!g || g._deleted) return;
-      if (g.type !== 'line' && g.type !== 'polyline') return;
+    state.cableMeasured.forEach(strokeCablePath);
+  }
+
+  // v1.8.8 snap marker: a ring + crosshair on the exact snapped
+  // point, white halo under an indigo ring so it reads on black AND
+  // white paper. A square ring means the snap landed exactly on an
+  // endpoint/vertex; a round ring means it landed mid-segment.
+  function drawSnapMarker(sx, sy, vertex) {
+    var r = 10 * dpr;
+    function ringPath() {
       ctx.beginPath();
-      if (g.type === 'line') {
-        ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
-        ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
-      } else {
-        var pts = g.points || [], n = pts.length;
-        if (n < 2) return;
-        // Same LOD stride as drawFlatLeaves: a 100k-point giant costs
-        // ~1 lineTo per screen pixel per frame, not 100k.
-        var b = g._box || entityBounds(g);
-        var step = 1;
-        if (n > 100 && b) {
-          var ext = Math.max(b.maxX - b.minX, b.maxY - b.minY);
-          var screenPx = ext * sdp;
-          if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
-        }
-        for (var k = 0; k < n; k += step) {
-          if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
-          else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
-        }
-        if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
-        if (g.closed) ctx.closePath();
-      }
-      ctx.stroke();
-    });
+      if (vertex) ctx.rect(sx - r, sy - r, r * 2, r * 2);
+      else ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    }
+    ctx.lineWidth = 3.5 * dpr;
+    ctx.strokeStyle = '#FFFFFF';
+    ringPath();
+    ctx.stroke();
+    ctx.lineWidth = 2 * dpr;
+    ctx.strokeStyle = '#4F46E5';
+    ringPath();
+    ctx.stroke();
+    // crosshair ticks: white halo, indigo core
+    var t0 = r + 4 * dpr, t1 = r + 10 * dpr;
+    function tickPath() {
+      ctx.beginPath();
+      ctx.moveTo(sx - t1, sy); ctx.lineTo(sx - t0, sy);
+      ctx.moveTo(sx + t0, sy); ctx.lineTo(sx + t1, sy);
+      ctx.moveTo(sx, sy - t1); ctx.lineTo(sx, sy - t0);
+      ctx.moveTo(sx, sy + t0); ctx.lineTo(sx, sy + t1);
+    }
+    ctx.lineWidth = 2.5 * dpr;
+    ctx.strokeStyle = '#FFFFFF';
+    tickPath();
+    ctx.stroke();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = '#4F46E5';
+    tickPath();
+    ctx.stroke();
+    // centre dot
+    ctx.fillStyle = '#4F46E5';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 3 * dpr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+  }
+
+  // v1.8.8 press-preview: the candidate cable, dashed indigo so a
+  // preview is never mistaken for a counted cable, plus the snap
+  // marker on the exact point the release will measure.
+  function drawCablePreview() {
+    var p = state.cablePreview;
+    if (!p || !p.g || p.g._deleted) return;
+    ctx.strokeStyle = '#4F46E5';
+    ctx.lineWidth = 3 * dpr;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.setLineDash([8 * dpr, 6 * dpr]);
+    strokeCablePath(p.g);
+    ctx.setLineDash([]);
+    drawSnapMarker(w2sx(p.x), w2sy(p.y), p.vertex);
   }
 
   function drawSearchHighlight() {
@@ -1379,6 +1450,7 @@
     }
     drawMeasure();
     drawCableMeasured();
+    drawCablePreview();
     drawSearchHighlight();
     drawOverlays();
   }
@@ -1440,6 +1512,8 @@
     state.measureTotal = 0;
     state.cableMeasured = [];
     state.cableTotal = 0;
+    state.cableLastAci = null;
+    clearCablePreview();
     state.selected = null;
     // fresh markup state for the new file (saved markups load below)
     state.tool = null;
@@ -2224,7 +2298,17 @@
     if (!state.doc) return;
     // --- cable measure: tap one cable, add its true path length ---
     if (state.tool === 'cablemeasure') {
-      var hit = nearestCable(wx, wy);
+      // v1.8.8: confirm the cable the press-preview showed — the one
+      // the user SAW highlighted — not a fresh snap at the release
+      // point (the finger may have drifted a few px). Without a
+      // preview (direct handleTap call, no pointerdown) fall back to
+      // the snap, exactly as before.
+      var hit = null;
+      if (state.cablePreview && state.cablePreview.g && !state.cablePreview.g._deleted) hit = state.cablePreview.g;
+      else hit = nearestCable(wx, wy);
+      // the preview is consumed by the tap either way — a second tap
+      // must compute a fresh preview, never re-count the old one
+      clearCablePreview();
       if (!hit) {
         // empty tap: add nothing, never pick a wrong entity
         measureLabel.textContent = t('tapCable');
@@ -2375,12 +2459,64 @@
     return (best && bestD <= tol) ? best : null;
   }
 
-  // Nearest LINE or POLYLINE to a tap, using the flat leaf list
-  // (v1.8.5): group boxes prune whole subtrees in O(1) and leaf boxes
-  // prune the rest, so a tap on the 2.6M-leaf Cabinet file stays fast
-  // instead of distance-checking every leaf like nearestEntity does.
+  // ---------- cable snap preview (v1.8.8) ----------
+  // Press-preview + release-confirm: on pointerdown with the cable
+  // tool, the app shows WHERE the tap will land (a ring + crosshair
+  // on the exact snapped point, the candidate cable highlighted) and
+  // only counts it on pointerup. In dense drawings a tap ~1 unit off
+  // a cable snaps to a parallel neighbour (the v1.8.6 harness saw a
+  // 76,247 m neighbour measured instead of the intended cable) — the
+  // user must SEE which cable is about to be measured before it
+  // counts, not find out from the total afterwards.
+  // Closest point on one line/polyline to (wx,wy). Returns
+  // { x, y, d, vertex } where (x,y) is the snapped point, d is the
+  // distance from the tap to the CLOSEST point on the geometry (used
+  // for ranking — the vertex snap below never changes it), and
+  // vertex=true when the closest point lies within ~6 screen px of an
+  // endpoint/vertex, in which case (x,y) is that vertex exactly.
+  function closestPointOnEntity(g, wx, wy) {
+    if (!g || g._deleted) return null;
+    var pts = null;
+    if (g.type === 'line') pts = [[g.x1, g.y1], [g.x2, g.y2]];
+    else if (g.type === 'polyline') pts = g.points || [];
+    else return null;
+    if (pts.length < 2) return null;
+    var best = null, bestSeg = -1;
+    for (var k = 0; k < pts.length - 1; k++) {
+      var x1 = pts[k][0], y1 = pts[k][1], x2 = pts[k + 1][0], y2 = pts[k + 1][1];
+      var dx = x2 - x1, dy = y2 - y1;
+      var len2 = dx * dx + dy * dy;
+      var t = len2 ? ((wx - x1) * dx + (wy - y1) * dy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      var cx = x1 + t * dx, cy = y1 + t * dy;
+      var d = Math.hypot(wx - cx, wy - cy);
+      if (!best || d < best.d) { best = { x: cx, y: cy, d: d }; bestSeg = k; }
+    }
+    if (!best) return null;
+    // vertex snap: the vertex nearest the closest point is always an
+    // endpoint of the closest segment, so this is O(1), not a scan
+    // over the polyline's points.
+    var vtol = 6 / state.scale;
+    var vertex = false;
+    for (var j = bestSeg; j <= bestSeg + 1; j++) {
+      if (Math.hypot(best.x - pts[j][0], best.y - pts[j][1]) <= vtol) {
+        best = { x: pts[j][0], y: pts[j][1], d: best.d };
+        vertex = true;
+        break;
+      }
+    }
+    return { x: best.x, y: best.y, d: best.d, vertex: vertex };
+  }
+  // Nearest cable AND the exact point on it the tap snaps to, using
+  // the flat leaf list (v1.8.5): group boxes prune whole subtrees in
+  // O(1) and leaf boxes prune the rest, so a tap on the 2.6M-leaf
+  // Cabinet file stays fast instead of distance-checking every leaf
+  // like nearestEntity does. Same tolerance (12 screen px) and rules
+  // as nearestCable — hidden layers skipped, the v1.8.7 colour filter
+  // respected — so a hidden cable can never be previewed or measured.
   // Circles / text / points are never cables and are skipped outright.
-  function nearestCable(wx, wy) {
+  // Returns { g, x, y, vertex, d } or null.
+  function nearestCablePoint(wx, wy) {
     if (!state.doc) return null;
     if (flatDirty || !flatOps) buildFlatLeaves();
     var tol = 12 / state.scale;
@@ -2410,10 +2546,30 @@
       if (g.type !== 'line' && g.type !== 'polyline') continue;
       var b = g._box || entityBounds(g);
       if (!b || boxDist(b) > tol) continue;
-      var d = distToEntity(g, wx, wy);
-      if (d < bestD) { bestD = d; best = g; }
+      var cp = closestPointOnEntity(g, wx, wy);
+      if (cp && cp.d < bestD) { bestD = cp.d; best = { g: g, x: cp.x, y: cp.y, vertex: cp.vertex, d: cp.d }; }
     }
     return (best && bestD <= tol) ? best : null;
+  }
+  // Recompute the preview for a tap/press point and schedule a frame
+  // so the marker appears while the finger is still down. Null when
+  // no cable is in range — the marker disappears instead of guessing.
+  function updateCablePreview(wx, wy) {
+    state.cablePreview = nearestCablePoint(wx, wy);
+    state.cablePreviewAt = [wx, wy];
+    requestRender();
+  }
+  function clearCablePreview() {
+    state.cablePreview = null;
+    state.cablePreviewAt = null;
+  }
+
+  // Nearest LINE or POLYLINE to a tap — entity only, same search as
+  // nearestCablePoint. Circles / text / points are never cables and
+  // are skipped outright.
+  function nearestCable(wx, wy) {
+    var hit = nearestCablePoint(wx, wy);
+    return hit ? hit.g : null;
   }
 
   // ---------- pointer: pan / pinch / tap / draw / arrow / revcloud ----------
@@ -2443,9 +2599,15 @@
         state.pendingBox = { x0: wx, y0: wy, x1: wx, y1: wy };
       } else if (state.tool === 'edit' && state.editMoveArmed && state.selected) {
         state.editDrag = { g: state.selected, lastX: wx, lastY: wy, dx: 0, dy: 0 };
+      } else if (state.tool === 'cablemeasure' && state.doc) {
+        // v1.8.8 press-preview: show the snap marker + candidate cable
+        // before anything is counted — the user sees which cable the
+        // tap will measure while the finger is still down.
+        updateCablePreview(wx, wy);
       }
     } else if (pointers.size === 2) {
       // pinch zoom cancels any in-progress stroke, arrow, cloud or move
+      clearCablePreview();
       state.currentStroke = null;
       state.pendingArrow = null;
       state.pendingBox = null;
@@ -2489,6 +2651,25 @@
         state.editDrag.lastX = wx2;
         state.editDrag.lastY = wy2;
         requestRender();
+      } else if (state.tool === 'cablemeasure' && state.doc) {
+        // v1.8.8 press-preview: while the finger stays down and has
+        // not yet become a pan, follow it — the marker tracks the
+        // nearest cable live. Once the finger has moved enough to be
+        // a pan, drop the preview and pan as usual: a drag must never
+        // measure. The preview recompute is throttled to a few screen
+        // px so a press on the 2.6M-leaf file does not re-snap on
+        // every move event.
+        if (moved < 12) {
+          var rcm = canvas.getBoundingClientRect();
+          var wxm = s2wx(e.clientX - rcm.left), wym = s2wy(e.clientY - rcm.top);
+          var last = state.cablePreviewAt;
+          if (!last || Math.hypot(wxm - last[0], wym - last[1]) > 3 / state.scale) updateCablePreview(wxm, wym);
+        } else {
+          clearCablePreview();
+          state.ox += dx;
+          state.oy += dy;
+          requestRender();
+        }
       } else {
         state.ox += dx;
         state.oy += dy;
@@ -2553,10 +2734,16 @@
         state.editMoveArmed = false;
         updateEditBar();
         render(); rendered = true;
-      } else if (downPos && Date.now() - downTime < 400 && moved < 12) {
+      } else if (downPos && Date.now() - downTime < 400 && moved < 12 && e.type !== 'pointercancel') {
         var r = canvas.getBoundingClientRect();
         handleTap(s2wx(e.clientX - r.left), s2wy(e.clientY - r.top));
       }
+      // v1.8.8: a preview that was never confirmed — long press, a
+      // cancelled pointer, or a tap the tool did not take — must not
+      // linger on screen. (A confirmed tap already cleared it in
+      // handleTap, and a pan cleared it on the move, so this only
+      // fires for the paths above.)
+      if (state.cablePreview) { clearCablePreview(); requestRender(); }
       // A pan/pinch ends here: the sub-pixel detail pass is skipped
       // while dragging, so do a final full render to bring it back.
       if (!rendered && moved > 12) requestRender();
@@ -2650,6 +2837,7 @@
       state.cableMeasured = [];
       state.cableTotal = 0;
       state.cableLastAci = null;
+      clearCablePreview();
       measureLabel.textContent = t('tapCable');
     } else {
       state.measurePts = [];
@@ -3780,6 +3968,7 @@
     state.cableMeasured = [];
     state.cableTotal = 0;
     state.cableLastAci = null;
+    clearCablePreview();
     measureLabel.textContent = '';
     state.dimPending = null;
     state.currentStroke = null;
@@ -3946,7 +4135,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.7', code: 43 };
+  var APP_VERSION = { version: '1.8.8', code: 44 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4097,6 +4286,8 @@
     openDrawer: openDrawer, closeDrawer: closeDrawer, drawerAction: drawerAction,
     hideSplash: hideSplash, buildFlatLeaves: buildFlatLeaves,
     nearestCable: nearestCable, cableLength: cableLength,
+    nearestCablePoint: nearestCablePoint, closestPointOnEntity: closestPointOnEntity,
+    updateCablePreview: updateCablePreview, clearCablePreview: clearCablePreview,
     setCableFilter: setCableFilter, cycleCableFilter: cycleCableFilter,
     effectiveAci: effectiveAci, filterPasses: filterPasses,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
