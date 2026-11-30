@@ -18,10 +18,12 @@
 
   // ---------- settings (persisted) ----------
   // cableFilter (v1.8.7): 'all' | 'fiber' (red/ACI 1 only) | 'utp'
-  // (settings.utpColor only, default blue/ACI 5) | 'nofiber' (all but
-  // red). utpColor: the ACI colour UTP cables use in the user's files —
-  // blue (5) in his B2 file, changeable per file in Settings.
-  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar', cableFilter: 'all', utpColor: 5 };
+  // (blue/ACI 5 only) | 'nofiber' (all but red). UTP is ALWAYS blue
+  // (ACI 5) since v1.8.12: the Settings colour picker was removed at
+  // the user's request ("لا مش عايز دي") and UTP_ACI below is the only
+  // place the colour lives. A stored utpColor from an older version
+  // is deliberately never read.
+  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar', cableFilter: 'all' };
   try {
     var saved = JSON.parse(localStorage.getItem('scfv-settings') || '{}');
     if (saved.bg) settings.bg = saved.bg;
@@ -37,7 +39,6 @@
     if (saved.measureUnit) settings.measureUnit = saved.measureUnit;
     if (saved.lang === 'ar' || saved.lang === 'en' || saved.lang === 'fr') settings.lang = saved.lang;
     if (saved.cableFilter === 'all' || saved.cableFilter === 'fiber' || saved.cableFilter === 'utp' || saved.cableFilter === 'nofiber') settings.cableFilter = saved.cableFilter;
-    if (typeof saved.utpColor === 'number' && saved.utpColor >= 1 && saved.utpColor <= 255) settings.utpColor = Math.round(saved.utpColor);
   } catch (e) { /* ignore */ }
   function saveSettings() {
     try { localStorage.setItem('scfv-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -256,8 +257,8 @@
       if (typeof closeInfoSheet === 'function') closeInfoSheet();
       if (typeof setTool === 'function') setTool(null);
     }
-    // v1.8.7: rebuild the Settings rows (UTP colour picker lists the
-    // colours of the open file) every time the screen is shown.
+    // Rebuild the Settings rows (toggles, version, cache size) every
+    // time the screen is shown.
     if (name === 'settings' && typeof applySettingsUI === 'function') applySettingsUI();
     if (name === 'viewer') requestAnimationFrame(resize);
     if (name === 'home') renderLibrary();
@@ -660,10 +661,10 @@
   // data from the file, never a guess about which route a cable belongs
   // to — one-tap route tracing was proven impossible on B2 (the red
   // fibre network is one interconnected trunk + branches), so this
-  // filters by TYPE, never by route. 'utp' follows settings.utpColor so
-  // another file can use a different UTP colour without a rebuild.
+  // filters by TYPE, never by route. UTP is ALWAYS blue (ACI 5) since
+  // v1.8.12 — the Settings picker was removed at the user's request.
   var FIBER_ACI = 1;
-  var UTP_DEFAULT_ACI = 5;
+  var UTP_ACI = 5;
   var FILTER_MODES = ['all', 'fiber', 'utp', 'nofiber'];
   // Effective ACI of one leaf: its own colour, or the layer colour when
   // the leaf is BYLAYER (256) / BYBLOCK (0) — the same fallback
@@ -681,7 +682,7 @@
     var m = settings.cableFilter || 'all';
     if (m === 'all') return true;
     if (m === 'fiber') return aci === FIBER_ACI;
-    if (m === 'utp') return aci === (settings.utpColor || UTP_DEFAULT_ACI);
+    if (m === 'utp') return aci === UTP_ACI;
     if (m === 'nofiber') return aci !== FIBER_ACI;
     return true;
   }
@@ -704,9 +705,9 @@
     setCableFilter(next);
     showInfo(t('filterMode' + next.charAt(0).toUpperCase() + next.slice(1)));
   }
-  // ACI colours present in the open file, with leaf counts — the list
-  // the Settings UTP picker shows. One pass over the flat leaf list
-  // (built once per file); without a file, the standard 1-9 palette.
+  // ACI colours present in the open file, with leaf counts. Kept for
+  // the test harness (test-snap-188 checks the counts); the Settings
+  // UTP picker that used to show this list was removed in v1.8.12.
   function docColorCounts() {
     if (!state.doc) return [1, 2, 3, 4, 5, 6, 7, 8, 9].map(function (a) { return { aci: a, count: 0 }; });
     if (flatDirty || !flatLeaves) buildFlatLeaves();
@@ -2107,7 +2108,7 @@
   var layersPanelDirty = false;
   // v1.8.7: cable colour filter chips at the top of the Layers panel —
   // the one place the user already opens to change what is visible.
-  // The UTP chip dot follows settings.utpColor (blue by default).
+  // The UTP chip dot is blue (ACI 5, fixed since v1.8.12).
   function buildFilterChips(container) {
     var section = document.createElement('div');
     section.className = 'filter-section';
@@ -2120,7 +2121,7 @@
     var modes = [
       { mode: 'all', key: 'filterAll', dot: null },
       { mode: 'fiber', key: 'filterFiber', dot: '#FF0000' },
-      { mode: 'utp', key: 'filterUtp', dot: DXF.aciColor(settings.utpColor || UTP_DEFAULT_ACI, false) || '#0000FF' },
+      { mode: 'utp', key: 'filterUtp', dot: DXF.aciColor(UTP_ACI, false) || '#0000FF' },
       { mode: 'nofiber', key: 'filterNoFiber', dot: null }
     ];
     modes.forEach(function (m) {
@@ -2518,11 +2519,11 @@
     saveCableReport();
   }
   // Type name for one report entry, from its colour: red is fibre,
-  // the configured UTP colour is UTP, anything else has no type —
-  // just the length. Never guessed from the route.
+  // blue (ACI 5) is UTP, anything else has no type — just the length.
+  // Never guessed from the route.
   function cableTypeLabel(aci) {
     if (aci === FIBER_ACI) return t('reportFiber');
-    if (aci === (settings.utpColor || UTP_DEFAULT_ACI)) return t('reportUtp');
+    if (aci === UTP_ACI) return t('reportUtp');
     return '';
   }
 
@@ -4394,30 +4395,6 @@
   });
 
   // ---------- settings UI ----------
-  // v1.8.7: UTP colour picker — swatches for the ACI colours actually
-  // present in the open file (with leaf counts), or the standard 1-9
-  // palette when no file is open. The selected swatch is ringed; the
-  // choice is persisted (settings.utpColor) and drives the 'UTP بس'
-  // filter mode and the UTP chip dot.
-  function buildUtpPicker() {
-    var wrap = document.getElementById('utpColorChoices');
-    if (!wrap) return;
-    wrap.innerHTML = '';
-    docColorCounts().forEach(function (c) {
-      var sw = document.createElement('button');
-      sw.className = 'utp-swatch' + ((settings.utpColor || UTP_DEFAULT_ACI) === c.aci ? ' selected' : '');
-      sw.style.background = DXF.aciColor(c.aci, false) || '#808080';
-      sw.setAttribute('data-aci', String(c.aci));
-      sw.title = 'ACI ' + c.aci + (c.count ? ' — ' + c.count : '');
-      sw.addEventListener('click', function () {
-        settings.utpColor = c.aci;
-        saveSettings();
-        buildUtpPicker();
-        render();
-      });
-      wrap.appendChild(sw);
-    });
-  }
   function applySettingsUI() {
     document.querySelectorAll('#bgChoices .bg-choice').forEach(function (b) {
       b.classList.toggle('selected', b.getAttribute('data-bg') === settings.bg);
@@ -4427,7 +4404,6 @@
     document.getElementById('optFitAll').checked = settings.fitAll;
     document.getElementById('optShowGiantLoops').checked = settings.showGiantLoops;
     document.getElementById('versionLabel').textContent = t('currentVersion', { v: APP_VERSION.version });
-    buildUtpPicker();
     refreshCacheSizeLabel();
   }
   // Language picker in Settings (v1.8.1): العربية / English / Français.
@@ -4478,7 +4454,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.11', code: 47 };
+  var APP_VERSION = { version: '1.8.12', code: 48 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4651,7 +4627,7 @@
     updateUnitChip: updateUnitChip, updateUnitPickerVisibility: updateUnitPickerVisibility,
     effectiveAci: effectiveAci, filterPasses: filterPasses,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
-    buildUtpPicker: buildUtpPicker, buildLayersPanel: buildLayersPanel,
+    buildLayersPanel: buildLayersPanel, UTP_ACI: UTP_ACI, FIBER_ACI: FIBER_ACI,
     sha256Hex: sha256Hex, geomCacheGet: geomCacheGet, geomCachePut: geomCachePut,
     geomCacheDelete: geomCacheDelete, geomCacheClear: geomCacheClear,
     geomCacheSize: geomCacheSize, geomCacheEnforceCap: geomCacheEnforceCap,

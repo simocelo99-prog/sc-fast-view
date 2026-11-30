@@ -299,14 +299,6 @@ button { font-family: inherit; }
 .filter-chip.active { background: #4F46E5; border-color: #4F46E5; }
 .filter-dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.5); }
 
-/* ---------- اختيار لون UTP في الإعدادات (v1.8.7) ---------- */
-.utp-choices { display: flex; flex-wrap: wrap; gap: 8px; max-width: 200px; justify-content: flex-end; }
-.utp-swatch {
-  width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
-  border: 2px solid #E5E7EB; padding: 0;
-}
-.utp-swatch.selected { border-color: #4F46E5; box-shadow: 0 0 0 2px #C7D2FE; }
-
 /* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة)
    v1.8.7: 9 أزرار بعد زر الفلتر. الأزرار بتتقلص بالتساوي والتسميات
    بتتقصّر بنقط (…) بدل ما تطلع برّه الزر وتتداخل مع اللي جنبها — ده كان
