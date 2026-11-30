@@ -32,7 +32,10 @@
     const chord = Math.hypot(dx, dy);
     if (chord < 1e-9) return pts;
     const theta = 4 * Math.atan(bulge); // included angle, signed
-    const r = chord / (2 * Math.sin(theta / 2));
+    // Radius is always positive: a signed r (negative for a negative
+    // bulge) reflected the arc through its centre to the far side.
+    const r = Math.abs(chord / (2 * Math.sin(theta / 2)));
+    if (!isFinite(r) || r <= 0) return pts;
     const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
     // distance from chord midpoint to center
     const h = Math.sqrt(Math.max(0, r * r - (chord / 2) * (chord / 2)));
@@ -45,9 +48,14 @@
     const a1 = Math.atan2(y1 - cy, x1 - cx);
     let a2 = Math.atan2(y2 - cy, x2 - cx);
     let sweep = a2 - a1;
-    // positive bulge => counter-clockwise travel
-    if (bulge > 0 && sweep < 0) sweep += Math.PI * 2;
-    if (bulge < 0 && sweep > 0) sweep -= Math.PI * 2;
+    // The arc subtends exactly |theta| at the centre: the minor arc
+    // when |theta| <= PI, the major arc (same endpoints, opposite
+    // direction) when |theta| > PI. The old code forced the major arc
+    // for every bulge (sweep += 2PI), drawing each bulged segment as a
+    // giant balloon hundreds of units from its chord.
+    if (sweep <= -Math.PI) sweep += Math.PI * 2;
+    else if (sweep > Math.PI) sweep -= Math.PI * 2;
+    if (Math.abs(theta) > Math.PI) sweep += (sweep > 0 ? -Math.PI * 2 : Math.PI * 2);
     const n = Math.max(4, Math.min(32, Math.ceil(Math.abs(sweep) / (Math.PI / 16))));
     for (let i = 1; i < n; i++) {
       const a = a1 + (sweep * i) / n;
@@ -326,7 +334,7 @@
               const X = x * sx, Y = y * sy;
               return [ox + X * cos - Y * sin, oy + X * sin + Y * cos];
             }, sx, sy);
-            if (t) out.push(t);
+            if (t) out.push(relabelLayer0(t, layer));
           });
           if (!out.length) return null;
           return { type: 'group', layer: layer, color: color, items: out };
@@ -339,7 +347,7 @@
           const out = [];
           blk.entities.forEach(function (g) {
             const t = transformGeometry(g, function (x, y) { return [ox + x, oy + y]; }, 1, 1);
-            if (t) out.push(t);
+            if (t) out.push(relabelLayer0(t, layer));
           });
           if (!out.length) return null;
           return { type: 'group', layer: layer, color: color, items: out };
@@ -366,6 +374,22 @@
         color: e && e.color !== undefined ? e.color : 256,
         points: out, closed: !!closed
       };
+    }
+
+    // Layer 0 inside a block inherits the INSERT's layer (AutoCAD rule —
+    // same as the DWG decoder): entities drawn on layer 0 take on the
+    // layer of the block reference they are inserted on, including its
+    // visibility. Applied to the transformed copy, never to the shared
+    // block definition. Without this, a block inserted on an OFF layer
+    // still drew its layer-0 lines (VG5's cone symbols: 341,024 cyan
+    // dots rendered as solid triangles).
+    function relabelLayer0(g, newLayer) {
+      if (!g) return g;
+      if (g.layer === '0') g.layer = newLayer;
+      if (g.type === 'group' && g.items) {
+        g.items.forEach(function (it) { relabelLayer0(it, newLayer); });
+      }
+      return g;
     }
 
     function transformGeometry(g, fn, sx, sy) {

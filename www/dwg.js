@@ -126,7 +126,10 @@
     var chord = Math.hypot(dx, dy);
     if (chord < 1e-9) return pts;
     var theta = 4 * Math.atan(bulge);
-    var r = chord / (2 * Math.sin(theta / 2));
+    // Radius is always positive: a signed r (negative for a negative
+    // bulge) reflected the arc through its centre to the far side.
+    var r = Math.abs(chord / (2 * Math.sin(theta / 2)));
+    if (!isFinite(r) || r <= 0) return pts;
     var mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
     var h = Math.sqrt(Math.max(0, r * r - (chord / 2) * (chord / 2)));
     var px = -dy / chord, py = dx / chord;
@@ -136,8 +139,14 @@
     var a1 = Math.atan2(y1 - cy, x1 - cx);
     var a2 = Math.atan2(y2 - cy, x2 - cx);
     var sweep = a2 - a1;
-    if (bulge > 0 && sweep < 0) sweep += Math.PI * 2;
-    if (bulge < 0 && sweep > 0) sweep -= Math.PI * 2;
+    // The arc subtends exactly |theta| at the centre: the minor arc
+    // when |theta| <= PI, the major arc (same endpoints, opposite
+    // direction) when |theta| > PI. The old code forced the major arc
+    // for every bulge (sweep += 2PI), drawing each bulged segment as a
+    // giant balloon hundreds of units from its chord.
+    if (sweep <= -Math.PI) sweep += Math.PI * 2;
+    else if (sweep > Math.PI) sweep -= Math.PI * 2;
+    if (Math.abs(theta) > Math.PI) sweep += (sweep > 0 ? -Math.PI * 2 : Math.PI * 2);
     var n = Math.max(4, Math.min(32, Math.ceil(Math.abs(sweep) / (Math.PI / 16))));
     for (var i = 1; i < n; i++) {
       var a = a1 + (sweep * i) / n;
@@ -395,13 +404,21 @@
     return c;
   }
 
-  function mapEntity(e, ctx, depth, stack) {
+  function mapEntity(e, ctx, depth, stack, inheritLayer) {
     if (!e || !e.type) return null;
     if (e.isVisible === false) return null;
     if (e.isInPaperSpace) return null;
     var ci = colorIndexOf(e);
     if (ci < 0) return null; // layer turned off
-    var base = { layer: e.layer || '0', color: ci };
+    // Layer 0 inside a block inherits the INSERT's layer (AutoCAD rule:
+    // entities drawn on layer 0 take on the layer of the block reference
+    // they are inserted on — its visibility and its BYLAYER colour).
+    // Without this, a block inserted on an OFF layer still drew: VG5's
+    // cone symbols live on layer 0 inside "cone blue type B", inserted
+    // on "cone 1 blue" (OFF in the file), so DWG FastView hides them
+    // while we drew 341,024 cyan dots as solid triangles.
+    var effLayer = (e.layer && e.layer !== '0') ? e.layer : (inheritLayer || e.layer || '0');
+    var base = { layer: effLayer, color: ci };
     var g;
     switch (e.type) {
       case 'LINE':
@@ -480,14 +497,14 @@
       case 'HATCH':
         return hatchToGroup(e, base, ctx);
       case 'INSERT':
-        return expandInsert(e, ctx, depth, stack);
+        return expandInsert(e, ctx, depth, stack, effLayer);
       default:
         ctx.skipped[e.type] = (ctx.skipped[e.type] || 0) + 1;
         return null;
     }
   }
 
-  function expandInsert(ins, ctx, depth, stack) {
+  function expandInsert(ins, ctx, depth, stack, inheritLayer) {
     var name = String(ins.name || '').trim();
     var blk = ctx.blocks[name];
     if (!blk || !blk.entities || !blk.entities.length) {
@@ -498,6 +515,9 @@
       ctx.skipped['INSERT:cycle/depth'] = (ctx.skipped['INSERT:cycle/depth'] || 0) + 1;
       return null;
     }
+    // Effective layer of this reference: its own layer, or the layer it
+    // inherits from an enclosing INSERT when it sits on layer 0.
+    var effLayer = inheritLayer || ins.layer || '0';
     var sx = num(ins.xScale, 1) || 1, sy = num(ins.yScale, 1) || 1;
     var rot = num(ins.rotation, 0); // radians
     var rotDeg = rad2deg(rot);
@@ -515,7 +535,7 @@
         var ax = ox + (c * colSp) * cos - (r * rowSp) * sin;
         var ay = oy + (c * colSp) * sin + (r * rowSp) * cos;
         blk.entities.forEach(function (be) {
-          var g = mapEntity(be, ctx, depth + 1, newStack);
+          var g = mapEntity(be, ctx, depth + 1, newStack, effLayer);
           if (!g) return;
           var t = transformGeometry(g, function (x, y) {
             var X = x * sx, Y = y * sy;
@@ -536,7 +556,7 @@
       var a = at && at.text;
       if (!a || !a.text || !a.startPoint) return;
       out.push({
-        type: 'text', layer: at.layer || ins.layer || '0',
+        type: 'text', layer: (at.layer && at.layer !== '0') ? at.layer : effLayer,
         color: colorIndexOf(at), x: a.startPoint.x, y: a.startPoint.y,
         h: num(a.textHeight, 1) || 1, rot: rad2deg(num(a.rotation, 0)),
         str: decodeArabicShx(String(a.text), ctx.styleFonts[a.styleName])
@@ -544,7 +564,7 @@
     });
     if (!out.length) return null;
     return {
-      type: 'group', layer: ins.layer || '0', color: colorIndexOf(ins),
+      type: 'group', layer: effLayer, color: colorIndexOf(ins),
       items: out
     };
   }
@@ -770,7 +790,11 @@
   // 4 text, 5 point, 6 group), u16 layerIndex, i16 color, then the
   // type payload (polyline: u8 closed, u32 pointCount, f64 pairs;
   // text: 4xf64 + u32 byteLen + utf8; group: u32 itemCount + items).
-  var CACHE_FORMAT = 1;
+  // Format 2 (v1.8.13): bulge arcs are the true minor/major arc (not
+  // the reflected major arc) and layer-0 block entities inherit the
+  // INSERT's layer — both change the mapped geometry, so format-1
+  // caches must not be reused.
+  var CACHE_FORMAT = 2;
   var _TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : null;
   var _TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
   function serializeDoc(d) {
