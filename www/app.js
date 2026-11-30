@@ -436,16 +436,38 @@
     return { minX: rx0, minY: ry0, maxX: rx1, maxY: ry1 };
   }
 
-  // Opening view: the DWG's saved view (*Active VPORT) itself. That is
-  // the framing DWG FastView opens on: on the 29.18MB Cabinet file the
-  // saved view is a WIDE 1904x971 box (aspect 1.96) around the site
-  // centre (701148, 823314) — the plan filling the screen, roads on
-  // top, villa rows, fibre band at the bottom. The old 26.83MB copy
-  // stored a 1904x3838 PORTRAIT saved view, which is why v1.7.6 forced
-  // a 1.5:1 box around the saved height — that guess cropped the plan's
-  // sides on this file. Use the saved view's own aspect (fall back to
-  // 1.5 when the file stores none). Files with no saved view fall back
-  // to the whole-drawing fit.
+  // Opening view: the DWG's saved view (*Active VPORT) itself — but
+  // ONLY when it actually shows a meaningful part of the VISIBLE
+  // drawing. VG5's file is a _recover file whose *Active VPORT is
+  // stale: centre (2298, 678), height 141 — a 389x141 window in an
+  // empty region near the origin, while the site sits at x 21000-23500,
+  // y 4300-5900. Only 1 of its 13,452 top-level entities lies inside
+  // it (0.01%; 0 leaf centres), so the opening frame rendered nothing
+  // but the grid and the user had to hunt for the drawing and zoom in
+  // first. Cabinet's saved view holds 70% of top-level entities (93%
+  // of visible ones) and B2's holds 100% — both pass. The threshold
+  // (at least max(10, 1%) of visible top-level entities inside the
+  // box) is far below any real saved view and far above a stale one.
+  // A rejected saved view falls back to the whole-drawing fit, exactly
+  // like a file with no saved view. The 'Fit whole drawing' toggle is
+  // NOT the mechanism here: it only affects the fit button, and the
+  // tiny view came from the stale saved view, not from far points
+  // being included.
+  function savedViewShowsDrawing(box) {
+    var ents = (state.doc && state.doc.entities) || [];
+    if (!ents.length) return false;
+    var inside = 0, visible = 0;
+    for (var i = 0; i < ents.length; i++) {
+      var g = ents[i];
+      if (state.hiddenLayers && state.hiddenLayers[g.layer]) continue;
+      visible++;
+      var eb = entityBounds(g);
+      if (eb && eb.maxX >= box.minX && eb.minX <= box.maxX && eb.maxY >= box.minY && eb.minY <= box.maxY) inside++;
+    }
+    if (!visible) return false;
+    var need = Math.max(10, Math.floor(visible * 0.01));
+    return inside >= need;
+  }
   function openingViewBounds() {
     var sv = state.doc && state.doc.savedView;
     if (!sv || !isFinite(sv.cx) || !isFinite(sv.cy) || !isFinite(sv.height) || !(sv.height > 0)) return null;
@@ -455,6 +477,8 @@
     var b = state.doc.bounds;
     // sanity: the opening view must overlap the drawing at all
     if (box.maxX < b.minX || box.minX > b.maxX || box.maxY < b.minY || box.minY > b.maxY) return null;
+    // and it must actually show a meaningful part of it (see above)
+    if (!savedViewShowsDrawing(box)) return null;
     return box;
   }
 
@@ -4454,7 +4478,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.13', code: 49 };
+  var APP_VERSION = { version: '1.8.14', code: 50 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
