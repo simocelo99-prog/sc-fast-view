@@ -830,8 +830,72 @@
     ctx.lineWidth = lineWidth();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    // Canvas text direction: the app document is RTL (Arabic UI), and a
+    // canvas inherits the document direction unless told otherwise — so
+    // fillText flipped every Latin/digit label ("329 m" drew as "m 329").
+    // Drawing labels are always LTR, in every app language.
+    ctx.direction = 'ltr';
     var curColor = null, pathOpen = false;
     function flush() { if (pathOpen) { ctx.stroke(); pathOpen = false; } }
+    // One fill loop (outer boundary or hole) as a closed subpath, with
+    // the same LOD stride as the stroke path below.
+    function fillLoop(pts, b) {
+      if (!pts || pts.length < 2) return;
+      var n = pts.length;
+      var step = 1;
+      if (n > 100) {
+        var ext = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+        var screenPx = ext * sdp;
+        if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
+      }
+      for (var k = 0; k < n; k += step) {
+        if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+        else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+      }
+      if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
+      ctx.closePath();
+    }
+    // ---- fill pre-pass: SOLID / solid-HATCH fills draw UNDER all strokes
+    // and text, so a filled arrow never covers a line or a label. Same
+    // guards as the main loop below (hidden layers, colour filter,
+    // viewport culling, sub-pixel and giant skips) — a fill the main
+    // loop would skip must not appear here either. 'evenodd' matches
+    // AutoCAD's Normal island style: a loop inside a hole fills again,
+    // and separate loops (a pole symbol's discs + rectangles) all fill.
+    for (var fi = 0; fi < ops.length; fi++) {
+      var fop = ops[fi];
+      if (fop.type === 'groupOpen') {
+        var fgb = fop.box;
+        if (fgb) {
+          var fgex = fop.textExt || 0;
+          var fgTooSmall = (fgb.maxX - fgb.minX + 2 * fgex) < tooSmallT && (fgb.maxY - fgb.minY + 2 * fgex) < tooSmallT;
+          var fgOutside = settings.fastRender && (fgb.maxX + fgex < x0 || fgb.minX - fgex > x1 || fgb.maxY + fgex < y0 || fgb.minY - fgex > y1);
+          if (fgTooSmall || fgOutside) { fi = fop.end - 1; continue; }
+        }
+        continue;
+      }
+      var fg = fop;
+      if (!fg || fg._deleted || !fg.fill) continue;
+      if (state.hiddenLayers[fg.layer]) continue;
+      if (!filterPasses(fg)) continue;
+      if (fg._giantMax === undefined) fg._giantMax = giantThreshold(fg.layer);
+      if (fg._ckey === undefined) fg._ckey = (fg.color === undefined || fg.color === null ? 256 : fg.color) + '|' + (fg.layer || '0');
+      if (fg._aci === undefined) fg._aci = effectiveAci(fg);
+      var fb = fg._box || entityBounds(fg);
+      if (!fb) continue;
+      if (settings.fastRender) {
+        if (fb.maxX < x0 || fb.minX > x1 || fb.maxY < y0 || fb.minY > y1) continue;
+      }
+      if ((fb.maxX - fb.minX) < tooSmallT && (fb.maxY - fb.minY) < tooSmallT) continue;
+      if (!showGiants && Math.max(fb.maxX - fb.minX, fb.maxY - fb.minY) > fg._giantMax) continue;
+      var fc = colorCache[fg._ckey];
+      if (fc === undefined) { fc = resolveColor(fg); colorCache[fg._ckey] = fc; }
+      ctx.fillStyle = fc;
+      ctx.beginPath();
+      fillLoop(fg.points, fb);
+      (fg.holes || []).forEach(function (h) { fillLoop(h, fb); });
+      ctx.fill('evenodd');
+    }
     for (var i = 0; i < ops.length; i++) {
       var op = ops[i];
       if (op.type === 'groupOpen') {
@@ -899,6 +963,10 @@
       if (g.type !== 'point') {
         if ((b.maxX - b.minX) < tooSmallT && (b.maxY - b.minY) < tooSmallT) continue;
       }
+      // Filled leaves are painted by the fill pre-pass above — never
+      // stroked here (their boundary is already drawn by the HATCH
+      // outline leaves, and stroking a fill would double-draw it).
+      if (g.fill) continue;
       if (!showGiants && (g.type === 'polyline' || g.type === 'line')) {
         if (Math.max(b.maxX - b.minX, b.maxY - b.minY) > g._giantMax) continue;
       }
@@ -2346,6 +2414,16 @@
         b.minX = Math.min(b.minX, p[0]); b.maxX = Math.max(b.maxX, p[0]);
         b.minY = Math.min(b.minY, p[1]); b.maxY = Math.max(b.maxY, p[1]);
       });
+      // a fill leaf's holes can extend past its outer loop (separate
+      // islands) — they belong to the bounds too, or the leaf is culled
+      // wrong and its islands never draw.
+      (g.holes || []).forEach(function (h) {
+        h.forEach(function (p) {
+          if (!b) b = { minX: p[0], maxX: p[0], minY: p[1], maxY: p[1] };
+          b.minX = Math.min(b.minX, p[0]); b.maxX = Math.max(b.maxX, p[0]);
+          b.minY = Math.min(b.minY, p[1]); b.maxY = Math.max(b.maxY, p[1]);
+        });
+      });
     }
     else if (g.type === 'circle') b = { minX: g.cx - g.r, maxX: g.cx + g.r, minY: g.cy - g.r, maxY: g.cy + g.r };
     else if (g.type === 'text' || g.type === 'point') b = { minX: g.x, maxX: g.x, minY: g.y, maxY: g.y };
@@ -2854,6 +2932,9 @@
       // a neighbouring UTP/grey cable by mistake.
       if (!filterPasses(g)) continue;
       if (g.type !== 'line' && g.type !== 'polyline') continue;
+      // A filled shape is not a cable: tapping a SOLID arrowhead would
+      // otherwise measure its perimeter as a cable length.
+      if (g.fill) continue;
       var b = g._box || entityBounds(g);
       if (!b || boxDist(b) > tol) continue;
       var cp = closestPointOnEntity(g, wx, wy);
@@ -3173,7 +3254,7 @@
     if (!g) return;
     delete g._box; // bounds change with the move — recomputed on next use
     if (g.type === 'line') { g.x1 += dx; g.y1 += dy; g.x2 += dx; g.y2 += dy; }
-    else if (g.type === 'polyline') { (g.points || []).forEach(function (p) { p[0] += dx; p[1] += dy; }); }
+    else if (g.type === 'polyline') { (g.points || []).forEach(function (p) { p[0] += dx; p[1] += dy; }); (g.holes || []).forEach(function (h) { h.forEach(function (p) { p[0] += dx; p[1] += dy; }); }); }
     else if (g.type === 'circle') { g.cx += dx; g.cy += dy; }
     else if (g.type === 'text' || g.type === 'point') { g.x += dx; g.y += dy; }
     else if (g.type === 'group') { (g.items || []).forEach(function (it) { translateEntity(it, dx, dy); }); }
@@ -3872,7 +3953,11 @@
     document.getElementById(editSubBtns[sub]).addEventListener('click', function () { setEditSub(sub); });
   });
   function isEditableType(g) {
-    return !!g && (g.type === 'line' || g.type === 'polyline' || g.type === 'circle');
+    // A fill leaf is derived geometry (computed from its HATCH boundary,
+    // not a path of its own) — trim/extend/fillet/chamfer/offset on it
+    // would corrupt the fill, so the sub-tools reject it like a circle.
+    // Delete and Move still work on it (translateEntity moves its holes).
+    return !!g && !g.fill && (g.type === 'line' || g.type === 'polyline' || g.type === 'circle');
   }
   function readEditDist() {
     var inp = document.getElementById('editDistInput');
@@ -4478,7 +4563,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.14', code: 50 };
+  var APP_VERSION = { version: '1.8.15', code: 51 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';

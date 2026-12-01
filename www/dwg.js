@@ -19,9 +19,10 @@
    Entity types match app.js: line, polyline, circle, text, point, group.
    Colors are ACI numbers so DXF.aciColor() resolves them like the DXF path.
    Not supported (skipped, counted in doc.dwgStats.skipped): DIMENSION,
-   XLINE, RAY, SOLID, 3DFACE, IMAGE, LEADER, MLEADER, TABLE, etc.
-   HATCH is rendered as its boundary outlines (the fill itself is not
-   stored as geometry, so the outline is what other viewers show too).
+   XLINE, RAY, IMAGE, LEADER, MLEADER, TABLE, etc. SOLID / TRACE /
+   3DFACE map to closed fill polylines; a solid-filled HATCH maps to its
+   boundary outlines plus one fill leaf (outer loop + holes, evenodd).
+   Pattern-filled HATCHes keep outlines only.
    Block entities are stored relative to the block base point in the file,
    same convention as dxf.js and the package's own SVG converter, so the
    base point is NOT subtracted on INSERT (matches dxf.js behaviour). */
@@ -265,12 +266,13 @@
     return out;
   }
 
-  // HATCH: the fill itself is not stored as geometry, but the boundary
-  // paths carry the visible shape (a building footprint, a road fill...).
-  // Render the boundary as stroked polylines — that is what other viewers
-  // show as the outline. Edge types come from libredwg-web's
-  // DwgBoundaryPathEdgeType enum: 1 = Line, 2 = Circular, 3 = Elliptic,
-  // 4 = Spline (the converter assigns the numeric values).
+  // HATCH boundary edges, sampled as point lists. The boundary paths
+  // carry the visible shape (a building footprint, a road fill...):
+  // hatchToGroup renders them as stroked polylines AND, for solid-filled
+  // HATCHes, as one fill leaf (outer loop + holes, evenodd). Edge types
+  // come from libredwg-web's DwgBoundaryPathEdgeType enum: 1 = Line,
+  // 2 = Circular, 3 = Elliptic, 4 = Spline (the converter assigns the
+  // numeric values).
   function hatchEdgePoints(edge) {
     if (!edge) return null;
     var t = edge.type;
@@ -313,26 +315,77 @@
   function hatchToGroup(e, base, ctx) {
     var paths = e.boundaryPaths || [];
     var items = [];
+    var loops = []; // closed point lists, one per boundary path (the fill)
     paths.forEach(function (p) {
       if (!p) return;
       if (p.vertices && p.vertices.length >= 2) {
         var pl = polylineFromVertices(p.vertices, !!p.isClosed, base);
-        if (pl) items.push(pl);
+        if (pl) {
+          items.push(pl);
+          if (pl.points.length >= 3) loops.push(pl.points);
+        }
         return;
       }
+      // Edges path: keep one stroked item per edge (as before), and join
+      // the edge point lists into one loop for the fill. Edges in a path
+      // are ordered, so each edge starts where the previous ended — the
+      // shared joint is dropped when it duplicates the loop's last point.
+      // A path whose edges cannot all be sampled (unknown edge type)
+      // contributes its boundaries but no fill loop.
+      var loop = [];
+      var loopOk = true;
       (p.edges || []).forEach(function (edge) {
         var pts = hatchEdgePoints(edge);
-        if (pts && pts.length >= 2) {
-          items.push({
-            type: 'polyline', layer: base.layer, color: base.color,
-            points: pts, closed: false
-          });
+        if (!pts || pts.length < 2) { loopOk = false; return; }
+        items.push({
+          type: 'polyline', layer: base.layer, color: base.color,
+          points: pts, closed: false
+        });
+        for (var k = 0; k < pts.length; k++) {
+          if (k === 0 && loop.length) {
+            var lp = loop[loop.length - 1];
+            if (Math.abs(pts[0][0] - lp[0]) < 1e-9 && Math.abs(pts[0][1] - lp[1]) < 1e-9) continue;
+          }
+          loop.push(pts[k]);
         }
       });
+      if (loopOk && loop.length >= 3) {
+        // drop a closing point that duplicates the first (a full-circle
+        // arc and a closed edge chain both end where they started)
+        var f0 = loop[0], l0 = loop[loop.length - 1];
+        if (Math.abs(l0[0] - f0[0]) < 1e-9 && Math.abs(l0[1] - f0[1]) < 1e-9) loop.pop();
+        if (loop.length >= 3) loops.push(loop);
+      }
     });
     if (!items.length) {
       ctx.skipped['HATCH:no-boundary'] = (ctx.skipped['HATCH:no-boundary'] || 0) + 1;
       return null;
+    }
+    // Solid fill only when the file says so (solidFill 1). The converter
+    // always sets solidFill (1 SolidFill / 0 PatternFill); an absent
+    // value means the source did not declare a solid fill, so no leaf.
+    if (e.solidFill === 1 && loops.length) {
+      // Largest loop (by area) is the outer boundary; the rest are holes
+      // or islands. With the evenodd rule the classification only decides
+      // which loop is `points` — separate loops fill either way.
+      var best = 0, bestArea = -1;
+      loops.forEach(function (lp, idx) {
+        var a = 0;
+        for (var k = 0; k < lp.length; k++) {
+          var q = lp[(k + 1) % lp.length];
+          a += lp[k][0] * q[1] - q[0] * lp[k][1];
+        }
+        a = Math.abs(a) / 2;
+        if (a > bestArea) { bestArea = a; best = idx; }
+      });
+      var holes = [];
+      loops.forEach(function (lp, idx) { if (idx !== best) holes.push(lp); });
+      var fillLeaf = {
+        type: 'polyline', layer: base.layer, color: base.color,
+        points: loops[best], closed: true, fill: true
+      };
+      if (holes.length) fillLeaf.holes = holes;
+      items.push(fillLeaf);
     }
     return { type: 'group', layer: base.layer, color: base.color, items: items };
   }
@@ -367,6 +420,7 @@
     }
     if (g.type === 'polyline') {
       copy.points = g.points.map(function (p) { return fn(p[0], p[1]); });
+      if (g.holes) copy.holes = g.holes.map(function (h) { return h.map(function (p) { return fn(p[0], p[1]); }); });
       return copy;
     }
     if (g.type === 'circle') {
@@ -494,6 +548,20 @@
       case 'POINT':
         if (!e.position) return null;
         return Object.assign(base, { type: 'point', x: e.position.x, y: e.position.y });
+      // SOLID / TRACE / 3DFACE are filled quads (or triangles when the
+      // 4th corner repeats the 3rd — the DWG convention for a triangle).
+      // Stored as a closed fill polyline: the renderer paints it in the
+      // fill pre-pass, never as a stroked outline. 3DFACE's invis_flags
+      // only mark invisible EDGES; the face itself is still filled.
+      case 'SOLID':
+      case 'TRACE':
+      case '3DFACE': {
+        var corners = [e.corner1, e.corner2, e.corner3, e.corner4].filter(Boolean);
+        if (corners.length < 3) { ctx.skipped[e.type + ':no-corners'] = (ctx.skipped[e.type + ':no-corners'] || 0) + 1; return null; }
+        var pts = corners.map(function (c) { return [c.x, c.y]; });
+        if (pts.length === 4 && Math.abs(pts[3][0] - pts[2][0]) < 1e-9 && Math.abs(pts[3][1] - pts[2][1]) < 1e-9) pts.pop();
+        return Object.assign(base, { type: 'polyline', points: pts, closed: true, fill: true });
+      }
       case 'HATCH':
         return hatchToGroup(e, base, ctx);
       case 'INSERT':
@@ -647,6 +715,24 @@
             if (p[1] > b.maxY) b.maxY = p[1];
           }
         }
+        // a fill leaf's holes can extend past its outer loop (separate
+        // islands) — they belong to the bounds too, or the leaf is
+        // culled wrong and its islands never draw.
+        if (g.holes) {
+          for (var h = 0; h < g.holes.length; h++) {
+            for (var j = 0; j < g.holes[h].length; j++) {
+              p = g.holes[h][j];
+              bpt(p[0], p[1]);
+              if (!b) b = { minX: p[0], maxX: p[0], minY: p[1], maxY: p[1] };
+              else {
+                if (p[0] < b.minX) b.minX = p[0];
+                if (p[0] > b.maxX) b.maxX = p[0];
+                if (p[1] < b.minY) b.minY = p[1];
+                if (p[1] > b.maxY) b.maxY = p[1];
+              }
+            }
+          }
+        }
       }
       else if (g.type === 'circle') {
         bpt(g.cx - g.r, g.cy - g.r); bpt(g.cx + g.r, g.cy + g.r);
@@ -788,13 +874,17 @@
   // u32 skippedCount + key/value pairs), u32 entityCount, then
   // entities recursively: u8 tag (1 line, 2 polyline, 3 circle,
   // 4 text, 5 point, 6 group), u16 layerIndex, i16 color, then the
-  // type payload (polyline: u8 closed, u32 pointCount, f64 pairs;
-  // text: 4xf64 + u32 byteLen + utf8; group: u32 itemCount + items).
+  // type payload (polyline: u8 flags (bit 0 closed, bit 1 fill),
+  // u32 pointCount, f64 pairs, u32 holeCount, then per hole u32
+  // pointCount + f64 pairs; text: 4xf64 + u32 byteLen + utf8;
+  // group: u32 itemCount + items).
   // Format 2 (v1.8.13): bulge arcs are the true minor/major arc (not
   // the reflected major arc) and layer-0 block entities inherit the
   // INSERT's layer — both change the mapped geometry, so format-1
   // caches must not be reused.
-  var CACHE_FORMAT = 2;
+  // Format 3: a polyline carries its fill flag and its holes — without
+  // them a cached reopen would lose every SOLID / solid-HATCH fill.
+  var CACHE_FORMAT = 3;
   var _TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : null;
   var _TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
   function serializeDoc(d) {
@@ -810,7 +900,11 @@
     function entSize(g) {
       var n = 1 + 2 + 2;
       if (g.type === 'line') return n + 32;
-      if (g.type === 'polyline') return n + 1 + 4 + g.points.length * 16;
+      if (g.type === 'polyline') {
+        var s = n + 1 + 4 + g.points.length * 16 + 4;
+        (g.holes || []).forEach(function (h) { s += 4 + h.length * 16; });
+        return s;
+      }
       if (g.type === 'circle') return n + 24;
       if (g.type === 'text') return n + 32 + 4 + strBytes(g.str || '').length;
       if (g.type === 'point') return n + 16;
@@ -853,8 +947,14 @@
       if (g.type === 'line') { wU8(1); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x1); wF64(g.y1); wF64(g.x2); wF64(g.y2); }
       else if (g.type === 'polyline') {
         wU8(2); wU16(li === undefined ? 0 : li); wI16(col);
-        wU8(g.closed ? 1 : 0); wU32(g.points.length);
+        wU8((g.closed ? 1 : 0) | (g.fill ? 2 : 0)); wU32(g.points.length);
         for (var i = 0; i < g.points.length; i++) { wF64(g.points[i][0]); wF64(g.points[i][1]); }
+        var holes = g.holes || [];
+        wU32(holes.length);
+        for (var hi = 0; hi < holes.length; hi++) {
+          wU32(holes[hi].length);
+          for (var hj = 0; hj < holes[hi].length; hj++) { wF64(holes[hi][hj][0]); wF64(holes[hi][hj][1]); }
+        }
       }
       else if (g.type === 'circle') { wU8(3); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.cx); wF64(g.cy); wF64(g.r); }
       else if (g.type === 'text') { wU8(4); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x); wF64(g.y); wF64(g.h); wF64(g.rot || 0); wStr(g.str || ''); }
@@ -912,6 +1012,18 @@
             if (p[1] > b.maxY) b.maxY = p[1];
           }
         }
+        // holes can extend past the outer loop (separate islands)
+        (g.holes || []).forEach(function (h) {
+          h.forEach(function (hp) {
+            if (!b) b = { minX: hp[0], maxX: hp[0], minY: hp[1], maxY: hp[1] };
+            else {
+              if (hp[0] < b.minX) b.minX = hp[0];
+              if (hp[0] > b.maxX) b.maxX = hp[0];
+              if (hp[1] < b.minY) b.minY = hp[1];
+              if (hp[1] > b.maxY) b.maxY = hp[1];
+            }
+          });
+        });
         return b;
       }
       if (g.type === 'circle') return { minX: g.cx - g.r, maxX: g.cx + g.r, minY: g.cy - g.r, maxY: g.cy + g.r };
@@ -929,11 +1041,21 @@
       var g;
       if (tag === 1) g = { type: 'line', layer: layer, color: color, x1: rF64(), y1: rF64(), x2: rF64(), y2: rF64() };
       else if (tag === 2) {
-        var closed = !!rU8();
+        var flags = rU8();
         var n = rU32();
         var pts = new Array(n);
         for (var i = 0; i < n; i++) pts[i] = [rF64(), rF64()];
-        g = { type: 'polyline', layer: layer, color: color, points: pts, closed: closed };
+        var nHoles = rU32();
+        var holes = [];
+        for (var hi = 0; hi < nHoles; hi++) {
+          var hn = rU32();
+          var hp = new Array(hn);
+          for (var hj = 0; hj < hn; hj++) hp[hj] = [rF64(), rF64()];
+          holes.push(hp);
+        }
+        g = { type: 'polyline', layer: layer, color: color, points: pts, closed: !!(flags & 1) };
+        if (flags & 2) g.fill = true;
+        if (holes.length) g.holes = holes;
       }
       else if (tag === 3) g = { type: 'circle', layer: layer, color: color, cx: rF64(), cy: rF64(), r: rF64() };
       else if (tag === 4) g = { type: 'text', layer: layer, color: color, x: rF64(), y: rF64(), h: rF64(), rot: rF64(), str: rStr() };
