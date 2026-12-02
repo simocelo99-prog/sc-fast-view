@@ -17,13 +17,15 @@
   var dpr = Math.max(1, window.devicePixelRatio || 1);
 
   // ---------- settings (persisted) ----------
-  // cableFilter (v1.8.7): 'all' | 'fiber' (red/ACI 1 only) | 'utp'
-  // (blue/ACI 5 only) | 'nofiber' (all but red). UTP is ALWAYS blue
+  // The cable filter (v1.8.7) was removed entirely 2026-12-02 on the
+  // user's order ("شيل الفلتر خالص") — every cable always draws and the
+  // cable-measure snap considers every cable. A stored cableFilter from
+  // an older version is deliberately never read. UTP is ALWAYS blue
   // (ACI 5) since v1.8.12: the Settings colour picker was removed at
   // the user's request ("لا مش عايز دي") and UTP_ACI below is the only
   // place the colour lives. A stored utpColor from an older version
   // is deliberately never read.
-  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar', cableFilter: 'all' };
+  var settings = { bg: 'black', lineweight: false, fastRender: true, fitAll: false, measureUnit: 'm', showGiantLoops: false, lang: 'ar' };
   try {
     var saved = JSON.parse(localStorage.getItem('scfv-settings') || '{}');
     if (saved.bg) settings.bg = saved.bg;
@@ -38,7 +40,6 @@
     if (typeof saved.showGiantLoops === 'boolean') settings.showGiantLoops = saved.showGiantLoops;
     if (saved.measureUnit) settings.measureUnit = saved.measureUnit;
     if (saved.lang === 'ar' || saved.lang === 'en' || saved.lang === 'fr') settings.lang = saved.lang;
-    if (saved.cableFilter === 'all' || saved.cableFilter === 'fiber' || saved.cableFilter === 'utp' || saved.cableFilter === 'nofiber') settings.cableFilter = saved.cableFilter;
   } catch (e) { /* ignore */ }
   function saveSettings() {
     try { localStorage.setItem('scfv-settings', JSON.stringify(settings)); } catch (e) { /* ignore */ }
@@ -631,10 +632,11 @@
   // drew everything on zoom-in — but the web is scale-invariant: the
   // same site-scale loops cross ANY viewport at ANY zoom (proven by
   // the s=6.0 render, still a web), so the filter applies at every
-  // zoom (v1.7.9). The long fibre routes are the same polylines as
-  // the web, so they stay hidden too — Settings has an "إظهار الخطوط
-  // الطويلة" toggle (showGiantLoops, default off) that brings them
-  // back when tracing a route to its cabinet.
+  // zoom (v1.7.9). The rule covers CLOSED loops only (see the main-loop
+  // check): long OPEN fibre routes are routes, not loops, and always
+  // draw — B6 proved the old rule hid real fibre. Settings keeps an
+  // "إظهار الخطوط الطويلة" toggle (showGiantLoops, default off) that
+  // brings the closed giants back.
   // Overview detail filter: skip big loops whose outline reads as a
   // scribble, per layer family.
   // Thresholds were measured on the 29.18 MB Cabinet file (v1.7.8):
@@ -677,23 +679,23 @@
     return maxDim > giantThreshold(g.layer);
   }
 
-  // ---------- cable colour filter (v1.8.7) ----------
+  // ---------- cable type colours (filter v1.8.7 removed 2026-12-02) ----------
   // The user's fibre drawings are fibre routes + UTP cables, told apart
   // by colour — red (ACI 1) is fibre, blue (ACI 5) is UTP, both confirmed
-  // by him on the real B2 file. The filter hides every leaf whose
-  // effective ACI colour does not match the mode. It is exact: colour is
-  // data from the file, never a guess about which route a cable belongs
-  // to — one-tap route tracing was proven impossible on B2 (the red
-  // fibre network is one interconnected trunk + branches), so this
-  // filters by TYPE, never by route. UTP is ALWAYS blue (ACI 5) since
-  // v1.8.12 — the Settings picker was removed at the user's request.
+  // by him on the real B2 file. Colour is data from the file, never a
+  // guess about which route a cable belongs to — one-tap route tracing
+  // was proven impossible on B2 (the red fibre network is one
+  // interconnected trunk + branches). The filter itself was removed
+  // entirely on his order ("شيل الفلتر خالص", 2026-12-02): every cable
+  // always draws and the cable-measure snap considers every cable.
+  // FIBER_ACI / UTP_ACI / effectiveAci remain: the measurement report
+  // labels each measured cable فايبر / UTP / (grey) from its colour.
   var FIBER_ACI = 1;
   var UTP_ACI = 5;
-  var FILTER_MODES = ['all', 'fiber', 'utp', 'nofiber'];
   // Effective ACI of one leaf: its own colour, or the layer colour when
   // the leaf is BYLAYER (256) / BYBLOCK (0) — the same fallback
-  // resolveColor() uses, so the filter never hides a leaf the user sees
-  // in that colour, and never shows one drawn in another.
+  // resolveColor() uses, so the report label always matches the colour
+  // the user sees the cable drawn in.
   function effectiveAci(g) {
     if (!g) return 256;
     var c = (g.color !== undefined && g.color !== null) ? g.color : 256;
@@ -701,33 +703,6 @@
     var layer = state.doc && state.doc.layerMap ? state.doc.layerMap[g.layer] : null;
     if (layer && layer.color !== undefined && layer.color !== null && layer.color !== 256 && layer.color !== 0) return layer.color;
     return 256;
-  }
-  function filterPassesAci(aci) {
-    var m = settings.cableFilter || 'all';
-    if (m === 'all') return true;
-    if (m === 'fiber') return aci === FIBER_ACI;
-    if (m === 'utp') return aci === UTP_ACI;
-    if (m === 'nofiber') return aci !== FIBER_ACI;
-    return true;
-  }
-  function filterPasses(g) {
-    if (g._aci === undefined) g._aci = effectiveAci(g);
-    return filterPassesAci(g._aci);
-  }
-  function setCableFilter(mode) {
-    if (FILTER_MODES.indexOf(mode) === -1) return;
-    settings.cableFilter = mode;
-    saveSettings();
-    layersPanelDirty = true;
-    var btn = (typeof document !== 'undefined') ? document.getElementById('btnFilter') : null;
-    if (btn) btn.classList.toggle('active', mode !== 'all');
-    render();
-  }
-  function cycleCableFilter() {
-    var i = FILTER_MODES.indexOf(settings.cableFilter || 'all');
-    var next = FILTER_MODES[(i + 1) % FILTER_MODES.length];
-    setCableFilter(next);
-    showInfo(t('filterMode' + next.charAt(0).toUpperCase() + next.slice(1)));
   }
   // ACI colours present in the open file, with leaf counts. Kept for
   // the test harness (test-snap-188 checks the counts); the Settings
@@ -795,8 +770,8 @@
       if (g.type === 'group') { enterGroup(g); return; }
       g._giantMax = giantThreshold(g.layer);
       g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
-      // v1.8.7: effective ACI once per file load — the filter reads this,
-      // never recomputes colour per frame.
+      // Effective ACI once per file load — the measurement report reads
+      // this, never recomputes colour per frame.
       g._aci = effectiveAci(g);
       if (g.type === 'text') {
         // Glyph extent for culling: text bounds are just the anchor
@@ -857,8 +832,8 @@
     }
     // ---- fill pre-pass: SOLID / solid-HATCH fills draw UNDER all strokes
     // and text, so a filled arrow never covers a line or a label. Same
-    // guards as the main loop below (hidden layers, colour filter,
-    // viewport culling, sub-pixel and giant skips) — a fill the main
+    // guards as the main loop below (hidden layers, viewport culling,
+    // sub-pixel and giant skips) — a fill the main
     // loop would skip must not appear here either. 'evenodd' matches
     // AutoCAD's Normal island style: a loop inside a hole fills again,
     // and separate loops (a pole symbol's discs + rectangles) all fill.
@@ -877,7 +852,6 @@
       var fg = fop;
       if (!fg || fg._deleted || !fg.fill) continue;
       if (state.hiddenLayers[fg.layer]) continue;
-      if (!filterPasses(fg)) continue;
       if (fg._giantMax === undefined) fg._giantMax = giantThreshold(fg.layer);
       if (fg._ckey === undefined) fg._ckey = (fg.color === undefined || fg.color === null ? 256 : fg.color) + '|' + (fg.layer || '0');
       if (fg._aci === undefined) fg._aci = effectiveAci(fg);
@@ -915,9 +889,6 @@
       var g = op;
       if (!g || g._deleted) continue;
       if (state.hiddenLayers[g.layer]) continue;
-      // v1.8.7 cable colour filter — one integer compare per leaf, the
-      // _aci was precomputed at file load, so pan/zoom keeps v1.8.5 speed.
-      if (!filterPasses(g)) continue;
       // restoreEntity() wipes per-leaf caches on the entities it
       // touches — recompute them here if a leaf ever lost them, so a
       // missing cache can never draw a giant loop or the wrong color.
@@ -967,7 +938,14 @@
       // stroked here (their boundary is already drawn by the HATCH
       // outline leaves, and stroking a fill would double-draw it).
       if (g.fill) continue;
-      if (!showGiants && (g.type === 'polyline' || g.type === 'line')) {
+      // Giant-loop rule (v1.7.9): only CLOSED polylines are loops. The
+      // Cabinet roundabout web is closed rings; a long OPEN polyline or
+      // line is a route, not a loop — B6's red fibre runs into the TB
+      // boxes are 70–1100u open polylines/lines on layer 0 (threshold
+      // 50) and were hidden by this check, so DWG showed fibre the app
+      // did not. Open geometry always draws now; the Settings "show
+      // giant loops" toggle still reveals closed giants.
+      if (!showGiants && g.type === 'polyline' && g.closed) {
         if (Math.max(b.maxX - b.minX, b.maxY - b.minY) > g._giantMax) continue;
       }
       var c = colorCache[g._ckey];
@@ -1472,9 +1450,6 @@
       }
       if (state.hiddenLayers[g.layer]) return;
       if (g.type === 'text' || g.type === 'point') return;
-      // v1.8.7: a filtered-out leaf leaves no overview dot either — in
-      // fibre-only mode the dots must be fibre dots only.
-      if (!filterPasses(g)) return;
       var b = entityBounds(g);
       if (!b) return;
       if (b.maxX < x0 || b.minX > x1 || b.maxY < y0 || b.minY > y1) return;
@@ -2198,48 +2173,10 @@
   // it dirty; the rows are built the first time the user opens the
   // panel, so 280 rows of DOM stay off the open critical path.
   var layersPanelDirty = false;
-  // v1.8.7: cable colour filter chips at the top of the Layers panel —
-  // the one place the user already opens to change what is visible.
-  // The UTP chip dot is blue (ACI 5, fixed since v1.8.12).
-  function buildFilterChips(container) {
-    var section = document.createElement('div');
-    section.className = 'filter-section';
-    var title = document.createElement('div');
-    title.className = 'filter-title';
-    title.textContent = t('filterTitle');
-    section.appendChild(title);
-    var row = document.createElement('div');
-    row.className = 'filter-chips';
-    var modes = [
-      { mode: 'all', key: 'filterAll', dot: null },
-      { mode: 'fiber', key: 'filterFiber', dot: '#FF0000' },
-      { mode: 'utp', key: 'filterUtp', dot: DXF.aciColor(UTP_ACI, false) || '#0000FF' },
-      { mode: 'nofiber', key: 'filterNoFiber', dot: null }
-    ];
-    modes.forEach(function (m) {
-      var chip = document.createElement('button');
-      chip.className = 'filter-chip' + (settings.cableFilter === m.mode ? ' active' : '');
-      chip.setAttribute('data-filter', m.mode);
-      if (m.dot) {
-        var d = document.createElement('span');
-        d.className = 'filter-dot';
-        d.style.background = m.dot;
-        chip.appendChild(d);
-      }
-      var lbl = document.createElement('span');
-      lbl.textContent = t(m.key);
-      chip.appendChild(lbl);
-      chip.addEventListener('click', function () { setCableFilter(m.mode); buildLayersPanel(); });
-      row.appendChild(chip);
-    });
-    section.appendChild(row);
-    container.appendChild(section);
-  }
   function buildLayersPanel() {
     layersPanelDirty = false;
     layersList.innerHTML = '';
     if (!state.doc) return;
-    buildFilterChips(layersList);
     state.doc.layers.forEach(function (layer) {
       var row = document.createElement('label');
       row.className = 'layer-row';
@@ -2900,8 +2837,8 @@
   // O(1) and leaf boxes prune the rest, so a tap on the 2.6M-leaf
   // Cabinet file stays fast instead of distance-checking every leaf
   // like nearestEntity does. Same tolerance (12 screen px) and rules
-  // as nearestCable — hidden layers skipped, the v1.8.7 colour filter
-  // respected — so a hidden cable can never be previewed or measured.
+  // as nearestCable — hidden layers skipped, so a hidden cable can never
+  // be previewed or measured.
   // Circles / text / points are never cables and are skipped outright.
   // Returns { g, x, y, vertex, d } or null.
   function nearestCablePoint(wx, wy) {
@@ -2927,10 +2864,6 @@
       var g = op;
       if (!g || g._deleted) continue;
       if (state.hiddenLayers[g.layer]) continue;
-      // v1.8.7: a hidden cable can never be measured — in fibre-only
-      // mode the snap sees red cables only, so a tap can never land on
-      // a neighbouring UTP/grey cable by mistake.
-      if (!filterPasses(g)) continue;
       if (g.type !== 'line' && g.type !== 'polyline') continue;
       // A filled shape is not a cable: tapping a SOLID arrowhead would
       // otherwise measure its perimeter as a cable length.
@@ -3216,14 +3149,6 @@
   });
   document.getElementById('btnCloseLayers').addEventListener('click', function () {
     layersSheet.classList.remove('open');
-  });
-  // v1.8.7: the filter button cycles all → fibre → UTP → no fibre (one
-  // tap, no sheet) — the Layers panel chips are the discoverable UI for
-  // the same four modes. The button is highlighted whenever a filter is
-  // active, so a half-empty drawing never looks like a loading bug.
-  document.getElementById('btnFilter').addEventListener('click', function () {
-    if (!state.doc) { showInfo(t('openFirstFilter')); return; }
-    cycleCableFilter();
   });
   document.getElementById('btnMeasure').addEventListener('click', function () {
     if (!state.doc) { showInfo(t('openFirstMeasure')); return; }
@@ -4563,7 +4488,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.15', code: 51 };
+  var APP_VERSION = { version: '1.8.16', code: 52 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4731,10 +4656,9 @@
     shareCableReport: shareCableReport, clearCableReport: clearCableReport,
     loadCableReport: loadCableReport, saveCableReport: saveCableReport,
     cableTypeLabel: cableTypeLabel, cableReportTotal: cableReportTotal,
-    setCableFilter: setCableFilter, cycleCableFilter: cycleCableFilter,
     openMoreSheet: openMoreSheet, closeMoreSheet: closeMoreSheet,
     updateUnitChip: updateUnitChip, updateUnitPickerVisibility: updateUnitPickerVisibility,
-    effectiveAci: effectiveAci, filterPasses: filterPasses,
+    effectiveAci: effectiveAci,
     docColorCounts: docColorCounts, cableTotalLabel: cableTotalLabel,
     buildLayersPanel: buildLayersPanel, UTP_ACI: UTP_ACI, FIBER_ACI: FIBER_ACI,
     sha256Hex: sha256Hex, geomCacheGet: geomCacheGet, geomCachePut: geomCachePut,

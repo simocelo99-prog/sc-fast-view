@@ -19,7 +19,9 @@
    Entity types match app.js: line, polyline, circle, text, point, group.
    Colors are ACI numbers so DXF.aciColor() resolves them like the DXF path.
    Not supported (skipped, counted in doc.dwgStats.skipped): DIMENSION,
-   XLINE, RAY, IMAGE, LEADER, MLEADER, TABLE, etc. SOLID / TRACE /
+   XLINE, RAY, IMAGE, LEADER, TABLE, etc. MULTILEADER maps to a text leaf
+   (contentType 2 = MTEXT) plus its leader-line polylines; block-content
+   multileaders (contentType 1) are skipped. SOLID / TRACE /
    3DFACE map to closed fill polylines; a solid-filled HATCH maps to its
    boundary outlines plus one fill leaf (outer loop + holes, evenodd).
    Pattern-filled HATCHes keep outlines only.
@@ -230,8 +232,35 @@
     return pts;
   }
 
+  // MTEXT format codes (AutoCAD): \C<n>; colour, \f...; font, \H<n>;
+  // height, \W<n>; width, \S...; stacking, \Q<n>; oblique, \P paragraph
+  // break, \~ non-breaking space, \{ \} literal braces, and { } group
+  // braces. parseMText strips the codes and the group braces and returns
+  // the display string plus the FIRST inline colour (if any) — the caller
+  // applies it to the leaf, because an inline \C6; is the only colour
+  // the label has when the entity itself is BYLAYER: B6's
+  // "{\C6;B6-N12-TB001}" rendered white with literal braces before this.
+  // cleanMText keeps the old string-only shape for existing callers.
+  function parseMText(s) {
+    var str = String(s || '');
+    var color = null;
+    // literal \{ \} and \\ first — protect them with placeholders
+    str = str.replace(/\\\{/g, '\u0001').replace(/\\\}/g, '\u0002').replace(/\\\\/g, '\u0003');
+    str = str.replace(/\\P/g, '\n').replace(/\\~/g, ' ');
+    // colour codes: capture the first, strip all
+    str = str.replace(/\\C(\d+);/g, function (m, n) { if (color === null) color = parseInt(n, 10); return ''; });
+    // any other \X...; code (font, height, width, stacking, oblique...)
+    str = str.replace(/\\[A-Za-z][^;]*;/g, '');
+    // remaining single-letter codes (\L \O \l \o ...)
+    str = str.replace(/\\([A-Za-z])/g, '$1');
+    // group braces (unescaped) are formatting only
+    str = str.replace(/[{}]/g, '');
+    // restore literals
+    str = str.replace(/\u0001/g, '{').replace(/\u0002/g, '}').replace(/\u0003/g, '\\');
+    return { str: str, color: color };
+  }
   function cleanMText(s) {
-    return String(s || '').replace(/\\P/g, '\n').replace(/\\[A-Za-z][^;]*;/g, '');
+    return parseMText(s).str;
   }
 
   // Arabic SHX fonts (XARB.SHX, JADID.SHX) store Arabic text as Latin
@@ -534,16 +563,22 @@
         return Object.assign(base, {
           type: 'text', x: e.startPoint.x, y: e.startPoint.y,
           h: num(e.textHeight, 1) || 1, rot: rad2deg(num(e.rotation, 0)),
-          str: decodeArabicShx(String(e.text || ''), ctx.styleFonts[e.styleName])
+          str: decodeArabicShx(String(e.text || ''), (ctx.styleFonts || {})[e.styleName])
         });
       }
       case 'MTEXT': {
         if (!e.insertionPoint) return null;
-        return Object.assign(base, {
+        var pm = parseMText(e.text);
+        var mleaf = Object.assign(base, {
           type: 'text', x: e.insertionPoint.x, y: e.insertionPoint.y,
           h: num(e.textHeight, 1) || 1, rot: rad2deg(num(e.rotation, 0)),
-          str: decodeArabicShx(cleanMText(e.text), ctx.styleFonts[e.styleName])
+          str: decodeArabicShx(pm.str, (ctx.styleFonts || {})[e.styleName])
         });
+        // An inline \C<n>; is the label's real colour (the entity itself
+        // is usually BYLAYER): without this, "{\C6;B6-N12-TB001}" drew
+        // white (layer 0) instead of magenta.
+        if (pm.color !== null) mleaf.color = pm.color;
+        return mleaf;
       }
       case 'POINT':
         if (!e.position) return null;
@@ -566,10 +601,78 @@
         return hatchToGroup(e, base, ctx);
       case 'INSERT':
         return expandInsert(e, ctx, depth, stack, effLayer);
+      case 'MULTILEADER':
+        return mapMLeader(e, base, ctx);
       default:
         ctx.skipped[e.type] = (ctx.skipped[e.type] || 0) + 1;
         return null;
     }
+  }
+
+  // Multileader raw colours are 32-bit ints from libredwg
+  // (dwgColorToMLeaderRawColor): the top byte is the method — 192
+  // BYLAYER, 193 BYBLOCK, 194 RGB, 195 ACI (low byte). Decode to an ACI,
+  // falling back to the entity colour for BYLAYER/BYBLOCK and for RGB
+  // (leaves have no RGB colour path).
+  function mleaderAci(raw, fallback) {
+    if (raw === undefined || raw === null) return fallback;
+    var m = (raw >>> 24) & 255;
+    if (m === 195) return raw & 255;
+    return fallback;
+  }
+
+  // MULTILEADER: text content (contentType 2 = MTEXT) plus its leader
+  // lines. B6's box labels ("N12-TB01-C01", "1x1way 7/3.5") are ALL
+  // multileaders — 522 of them on this file — and there was no case for
+  // them in mapEntity, so DWG FastView showed 522 labels we dropped.
+  // contentType 1 (block content) is not handled: the block is referenced
+  // by id, not by name, so it cannot be resolved here — counted skipped.
+  // Geometry: the leader polyline runs from the arrow point (the
+  // vertices) through lastLeaderLinePoint and then the dogleg (a short
+  // horizontal landing) to the text's attachment edge; the text itself
+  // starts at contentBasePosition (its baseline origin).
+  function mapMLeader(e, base, ctx) {
+    if (e.contentType !== 2) {
+      ctx.skipped['MULTILEADER:contentType-' + e.contentType] = (ctx.skipped['MULTILEADER:contentType-' + e.contentType] || 0) + 1;
+      return null;
+    }
+    var out = [];
+    var tc = String(e.textContent || '');
+    if (tc) {
+      var pm = parseMText(tc);
+      var anchor = e.contentBasePosition || e.textAnchor;
+      if (anchor && pm.str) {
+        var tleaf = {
+          type: 'text', layer: base.layer,
+          color: (pm.color !== null ? pm.color : mleaderAci(e.textColor, base.color)),
+          x: anchor.x, y: anchor.y,
+          h: num(e.textHeight, 1) || 1, rot: rad2deg(num(e.textRotation, 0)),
+          str: decodeArabicShx(pm.str, undefined)
+        };
+        out.push(tleaf);
+      }
+    }
+    var leaderColor = mleaderAci(e.leaderLineColor, base.color);
+    (e.leaderSections || []).forEach(function (sec) {
+      (sec.leaderLines || []).forEach(function (ln) {
+        var pts = (ln.vertices || []).map(function (v) { return [v.x, v.y]; });
+        if (sec.lastLeaderLinePointSet && sec.lastLeaderLinePoint) {
+          pts.push([sec.lastLeaderLinePoint.x, sec.lastLeaderLinePoint.y]);
+        }
+        if (sec.doglegVectorSet && sec.doglegVector && sec.doglegLength) {
+          var last = pts[pts.length - 1];
+          if (last) {
+            pts.push([last[0] + sec.doglegVector.x * sec.doglegLength,
+              last[1] + sec.doglegVector.y * sec.doglegLength]);
+          }
+        }
+        if (pts.length >= 2) {
+          out.push({ type: 'polyline', layer: base.layer, color: leaderColor, points: pts, closed: false });
+        }
+      });
+    });
+    if (!out.length) return null;
+    return { type: 'group', layer: base.layer, color: base.color, items: out };
   }
 
   function expandInsert(ins, ctx, depth, stack, inheritLayer) {

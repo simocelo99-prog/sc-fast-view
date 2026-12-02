@@ -286,21 +286,8 @@ button { font-family: inherit; }
 .layer-name { flex: 1; font-size: 15px; }
 .layer-row input { width: 20px; height: 20px; accent-color: #4F46E5; }
 
-/* ---------- فلتر الكابلات (v1.8.7) — شرائح فوق قائمة الطبقات ---------- */
-.filter-section { padding: 4px 2px 12px; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 8px; }
-.filter-title { font-size: 13px; font-weight: 800; color: rgba(255,255,255,.6); margin-bottom: 8px; }
-.filter-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.filter-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.16);
-  border-radius: 999px; padding: 8px 12px; font-size: 13.5px; font-weight: 700;
-  font-family: inherit; cursor: pointer;
-}
-.filter-chip.active { background: #4F46E5; border-color: #4F46E5; }
-.filter-dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto; border: 1px solid rgba(255,255,255,.5); }
-
 /* شريط أدوات عائم (مودرن — أيقونة + تسمية صغيرة)
-   v1.8.7: 9 أزرار بعد زر الفلتر. الأزرار بتتقلص بالتساوي والتسميات
+   (filter button removed 2026-12-02 on the user's order.) الأزرار بتتقلص بالتساوي والتسميات
    بتتقصّر بنقط (…) بدل ما تطلع برّه الزر وتتداخل مع اللي جنبها — ده كان
    سبب تداخل «قياس / قياس كابل / بُعد» في لقطة 2026-11-29.
    v1.8.10: إعادة تنظيم احترافية — 6–7 أزرار بس (قياس، كابل، فلتر،
