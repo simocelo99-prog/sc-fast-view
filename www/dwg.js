@@ -284,7 +284,13 @@
     if (!str) return str;
     var f = String(font || '').toLowerCase();
     if (f !== 'xarb.shx' && f !== 'jadid.shx') return str;
-    if (!/^[A-Za-z' ,.;:\[\]\/\\\-]+$/.test(str)) return str;
+    // Guard: only decode strings that are entirely keyboard-Arabic codes.
+    // Digits, braces and parens pass through untouched (they are not in
+    // the map) — a label like "طريق بعرض 32 م" is stored as
+    // "'vdR fuvQ 32 l" and must decode, digits included (V187: Cabinet
+    // had 4 such labels rendering as Latin gibberish because the guard
+    // rejected any digit/brace).
+    if (!/^[A-Za-z0-9' ,.;:\[\]\/\\\-{}()]+$/.test(str)) return str;
     if (!/[A-Za-z]/.test(str)) return str;
     var out = '';
     for (var i = 0; i < str.length; i++) {
@@ -447,6 +453,18 @@
       copy.x1 = a[0]; copy.y1 = a[1]; copy.x2 = b[0]; copy.y2 = b[1];
       return copy;
     }
+    // RAY / XLINE (V189): an infinite construction line is stored as
+    // origin + unit direction (resolved to a plain line in mapDatabase
+    // once the doc bounds are known). Transform the origin as a point
+    // and re-derive the direction from a second transformed point, so
+    // rotation and non-uniform scale stay correct.
+    if (g.type === 'ray' || g.type === 'xline') {
+      var o = fn(g.ox, g.oy), d = fn(g.ox + g.dx, g.oy + g.dy);
+      var vx = d[0] - o[0], vy = d[1] - o[1];
+      var vl = Math.hypot(vx, vy) || 1;
+      copy.ox = o[0]; copy.oy = o[1]; copy.dx = vx / vl; copy.dy = vy / vl;
+      return copy;
+    }
     if (g.type === 'polyline') {
       copy.points = g.points.map(function (p) { return fn(p[0], p[1]); });
       if (g.holes) copy.holes = g.holes.map(function (h) { return h.map(function (p) { return fn(p[0], p[1]); }); });
@@ -603,6 +621,171 @@
         return expandInsert(e, ctx, depth, stack, effLayer);
       case 'MULTILEADER':
         return mapMLeader(e, base, ctx);
+      case 'DIMENSION':
+        return mapDimension(e, base, ctx, depth, stack, effLayer);
+      case 'LEADER': {
+        var lv = (e.vertices || []).map(function (v) { return [v.x, v.y]; });
+        if (lv.length < 2) {
+          ctx.skipped['LEADER:no-vertices'] = (ctx.skipped['LEADER:no-vertices'] || 0) + 1;
+          return null;
+        }
+        var litems = [];
+        // Hookline / landing: a short horizontal segment from the last
+        // vertex, length = textWidth along horizontalDirection.
+        if (e.isHooklineExists && e.textWidth > 0 && e.horizontalDirection) {
+          var hd = e.horizontalDirection, hl = Math.hypot(hd.x || 0, hd.y || 0) || 1;
+          var ll = lv[lv.length - 1];
+          lv.push([ll[0] + (hd.x / hl) * e.textWidth, ll[1] + (hd.y / hl) * e.textWidth]);
+        }
+        litems.push({ type: 'polyline', layer: base.layer, color: base.color, points: lv, closed: false });
+        // Arrowhead at the first vertex (the pointed end), unless the
+        // file says it has none. Size = text height when the file gives
+        // one, else 2.5 drawing units.
+        if (e.isArrowheadEnabled !== false && lv.length >= 2) {
+          var ah = (num(e.textHeight, 0) || 0) > 0 ? num(e.textHeight, 0) : 2.5;
+          litems.push(dimArrow(lv[0][0], lv[0][1], lv[1][0] - lv[0][0], lv[1][1] - lv[0][1], ah, base));
+        }
+        return litems.length === 1 ? litems[0] : { type: 'group', layer: base.layer, color: base.color, items: litems };
+      }
+      case 'RAY':
+      case 'XLINE': {
+        if (!e.firstPoint || !e.unitDirection) {
+          ctx.skipped[e.type + ':no-point'] = (ctx.skipped[e.type + ':no-point'] || 0) + 1;
+          return null;
+        }
+        var rdx = num(e.unitDirection.x, 0), rdy = num(e.unitDirection.y, 0);
+        var rdl = Math.hypot(rdx, rdy);
+        if (!(rdl > 0)) {
+          ctx.skipped[e.type + ':no-direction'] = (ctx.skipped[e.type + ':no-direction'] || 0) + 1;
+          return null;
+        }
+        // Infinite (RAY: half-infinite) construction lines are kept as
+        // origin + unit direction here and resolved to ordinary lines
+        // spanning the doc-bounds diagonal in mapDatabase, AFTER the
+        // bounds are computed — a far-out origin (Cabinet: -2.4M, 2.9M)
+        // must never inflate the opening fit.
+        return Object.assign(base, { type: e.type === 'RAY' ? 'ray' : 'xline',
+          ox: e.firstPoint.x, oy: e.firstPoint.y, dx: rdx / rdl, dy: rdy / rdl });
+      }
+      case 'OLE2FRAME': {
+        if (!e.leftUpPoint || !e.rightDownPoint) {
+          ctx.skipped['OLE2FRAME:no-corners'] = (ctx.skipped['OLE2FRAME:no-corners'] || 0) + 1;
+          return null;
+        }
+        var lx = e.leftUpPoint.x, ly = e.leftUpPoint.y, rx = e.rightDownPoint.x, ry = e.rightDownPoint.y;
+        // The embedded OLE object itself is not renderable — the frame
+        // is the honest maximum.
+        return Object.assign(base, { type: 'polyline',
+          points: [[lx, ly], [rx, ly], [rx, ry], [lx, ry]], closed: true });
+      }
+      case 'WIPEOUT': {
+        var wpos = e.position, wu = e.uPixel, wv = e.vPixel;
+        if (!wpos || !wu || !wv) {
+          ctx.skipped['WIPEOUT:no-frame'] = (ctx.skipped['WIPEOUT:no-frame'] || 0) + 1;
+          return null;
+        }
+        // DXF Reference: group 11/12 are the U/V vectors of a single
+        // pixel from the insertion point, and the default clip rect is
+        // (-0.5,-0.5)..(size-0.5) — so a clip point maps as
+        // P = position + (clipX+0.5)*uPixel + (clipY+0.5)*vPixel, which
+        // sends the default rect exactly onto the image rectangle.
+        var wpath = e.clippingBoundaryPath || [];
+        var wpts = [];
+        if (wpath.length >= 3) {
+          wpts = wpath.map(function (p) {
+            var cx = num(p.x, 0) + 0.5, cy = num(p.y, 0) + 0.5;
+            return [wpos.x + cx * wu.x + cy * wv.x, wpos.y + cx * wu.y + cy * wv.y];
+          });
+        } else {
+          // No clip path (or clipping off): the whole image rectangle.
+          wpts = [[wpos.x, wpos.y], [wpos.x + wu.x, wpos.y + wu.y],
+                  [wpos.x + wu.x + wv.x, wpos.y + wu.y + wv.y], [wpos.x + wv.x, wpos.y + wv.y]];
+        }
+        if (wpts.length < 3) {
+          ctx.skipped['WIPEOUT:no-boundary'] = (ctx.skipped['WIPEOUT:no-boundary'] || 0) + 1;
+          return null;
+        }
+        // A wipeout is a background mask, not a fill: the wipeout flag
+        // keeps it out of the fill pre-pass (which draws UNDER strokes)
+        // and into the separate wipeout pass (app.js, after strokes).
+        return Object.assign(base, { type: 'polyline', points: wpts, closed: true, fill: true, wipeout: true });
+      }
+      case 'MLINE': {
+        var mverts = e.vertices || [];
+        var mcount = num(e.numberOfLines, 0) || 0;
+        if (mverts.length < 2 || mcount < 1) {
+          ctx.skipped['MLINE:no-vertices'] = (ctx.skipped['MLINE:no-vertices'] || 0) + 1;
+          return null;
+        }
+        // One polyline per element: the point for element i at vertex v
+        // is vertex + miterDirection * segmentParams[0] — the offset is
+        // measured ALONG the miter direction (verified numerically on
+        // the corpus: ac1032 offsets ±0.75 constant along the miter;
+        // the multiline file's vary per vertex because the miter turns
+        // at corners). Scale/justification are already baked in. A
+        // vertex with no data for this element is skipped for it.
+        var mitems = [];
+        for (var li = 0; li < mcount; li++) {
+          var mpts = [];
+          for (var vi = 0; vi < mverts.length; vi++) {
+            var mv = mverts[vi];
+            if (!mv || !mv.vertex) continue;
+            var ml = (mv.lines || [])[li];
+            if (!ml || !ml.segmentParams || !ml.segmentParams.length) continue;
+            var moff = num(ml.segmentParams[0], 0) || 0;
+            var md = mv.miterDirection;
+            if (md && (Math.abs(md.x) > 0 || Math.abs(md.y) > 0)) mpts.push([mv.vertex.x + md.x * moff, mv.vertex.y + md.y * moff]);
+            else mpts.push([mv.vertex.x, mv.vertex.y]);
+          }
+          if (mpts.length >= 2) mitems.push({ type: 'polyline', layer: base.layer, color: base.color, points: mpts, closed: false });
+        }
+        if (!mitems.length) {
+          ctx.skipped['MLINE:no-lines'] = (ctx.skipped['MLINE:no-lines'] || 0) + 1;
+          return null;
+        }
+        return mitems.length === 1 ? mitems[0] : { type: 'group', layer: base.layer, color: base.color, items: mitems };
+      }
+      case 'ACAD_TABLE': {
+        // The table's content lives in its *T block, not in the cell
+        // fields (converter exposes rows=0, cols=0, empty arrays on
+        // every corpus file probed). The block's entities are the
+        // table's rendered grid + cell texts in table-local coords
+        // (origin at startPoint, y downward negative), so map it as an
+        // INSERT of the *T block at startPoint.
+        var tname = e.blockRecordHandle && ctx.blockHandles ? ctx.blockHandles[String(e.blockRecordHandle)] : null;
+        if (tname && ctx.blocks[tname] && ctx.blocks[tname].entities && ctx.blocks[tname].entities.length) {
+          var tins = { type: 'INSERT', name: tname, layer: e.layer, colorIndex: e.colorIndex,
+            insertionPoint: e.startPoint || { x: 0, y: 0 }, xScale: 1, yScale: 1, rotation: 0, columnCount: 1, rowCount: 1 };
+          var tg = expandInsert(tins, ctx, depth, stack, effLayer);
+          if (tg) return tg;
+        }
+        // Fallback: draw the grid from the row/column size arrays when
+        // the file gives them (rows grow downward from startPoint).
+        var rH = e.rowHeightArr || [], cW = e.columnWidthArr || [];
+        if (rH.length && cW.length && e.startPoint) {
+          var titems = [];
+          var tx = e.startPoint.x, ty = e.startPoint.y;
+          var tW = cW.reduce(function (a, b) { return a + (num(b, 0) || 0); }, 0);
+          var tH = rH.reduce(function (a, b) { return a + (num(b, 0) || 0); }, 0);
+          var cx0 = tx;
+          cW.forEach(function (w) {
+            var cw = num(w, 0) || 0;
+            titems.push({ type: 'line', layer: base.layer, color: base.color, x1: cx0, y1: ty, x2: cx0, y2: ty - tH });
+            cx0 += cw;
+          });
+          titems.push({ type: 'line', layer: base.layer, color: base.color, x1: cx0, y1: ty, x2: cx0, y2: ty - tH });
+          var cy0 = ty;
+          rH.forEach(function (h) {
+            var ch = num(h, 0) || 0;
+            titems.push({ type: 'line', layer: base.layer, color: base.color, x1: tx, y1: cy0, x2: tx + tW, y2: cy0 });
+            cy0 -= ch;
+          });
+          titems.push({ type: 'line', layer: base.layer, color: base.color, x1: tx, y1: cy0, x2: tx + tW, y2: cy0 });
+          return { type: 'group', layer: base.layer, color: base.color, items: titems };
+        }
+        ctx.skipped['ACAD_TABLE:no-block'] = (ctx.skipped['ACAD_TABLE:no-block'] || 0) + 1;
+        return null;
+      }
       default:
         ctx.skipped[e.type] = (ctx.skipped[e.type] || 0) + 1;
         return null;
@@ -619,6 +802,142 @@
     var m = (raw >>> 24) & 255;
     if (m === 195) return raw & 255;
     return fallback;
+  }
+
+  // Filled-triangle arrowhead: tip at (tipX,tipY), base toward
+  // (dirX,dirY) (the direction from the tip toward the middle of the
+  // dimension / toward the leader's next vertex). Size = arrow length.
+  function dimArrow(tipX, tipY, dirX, dirY, size, base) {
+    var l = Math.hypot(dirX, dirY) || 1;
+    var ux = dirX / l, uy = dirY / l;
+    var bx = tipX + ux * size, by = tipY + uy * size;
+    var px = -uy * (size / 3), py = ux * (size / 3);
+    return { type: 'polyline', layer: base.layer, color: base.color,
+      points: [[tipX, tipY], [bx + px, by + py], [bx - px, by - py]], closed: true, fill: true };
+  }
+
+  // A measurement formatted the way AutoCAD shows it: 2 decimals,
+  // trailing zeros stripped (14.271873 -> "14.27", 20.0 -> "20").
+  function fmtMeasurement(m) {
+    var r = Math.round(m * 100) / 100;
+    return String(r);
+  }
+
+  // DIMENSION (V189): PRIMARY — expand the associated *D block. The
+  // converter's DIMENSION.name is the block name ("*D497"); the block's
+  // entities are in absolute WCS coordinates (extension lines, dimension
+  // lines with the text gap, SOLID arrowheads, the MTEXT with the file's
+  // own formatting, POINTs on Defpoints), so expanding it via
+  // expandInsert gives pixel-faithful geometry for ALL dimension types
+  // (angular arcs, radius leaders, ordinate leaders) with no
+  // reconstruction. FALLBACK (no *D block): build from the definition
+  // points / measurement / textPoint.
+  function mapDimension(e, base, ctx, depth, stack, effLayer) {
+    var dname = e.name ? String(e.name).trim() : '';
+    if (dname && ctx.blocks[dname] && ctx.blocks[dname].entities && ctx.blocks[dname].entities.length) {
+      var dins = { type: 'INSERT', name: dname, layer: e.layer, colorIndex: e.colorIndex,
+        insertionPoint: e.insertionPoint || { x: 0, y: 0 }, xScale: 1, yScale: 1, rotation: 0, columnCount: 1, rowCount: 1 };
+      var dg = expandInsert(dins, ctx, depth, stack, effLayer);
+      if (dg) return dg;
+    }
+    return mapDimensionFallback(e, base, ctx);
+  }
+
+  function mapDimensionFallback(e, base, ctx) {
+    var items = [];
+    var defP = e.definitionPoint, s1 = e.subDefinitionPoint1, s2 = e.subDefinitionPoint2, tp = e.textPoint;
+    var meas = num(e.measurement, NaN);
+    var str = (e.text !== undefined && e.text !== null && String(e.text) !== '') ? String(e.text) : (isFinite(meas) ? fmtMeasurement(meas) : '');
+    var ds = (ctx.dimStyles || {})[String(e.styleName || '')] || null;
+    var txtH = (ds && ds.txt > 0) ? ds.txt : 2.5;
+    var asz = (ds && ds.asz > 0) ? ds.asz : txtH;
+    var exe = (ds && ds.exe > 0) ? ds.exe : txtH * 0.25;
+    var dt = (num(e.dimensionType, 0) || 0) & 7;
+    function dline(x1, y1, x2, y2) { items.push({ type: 'line', layer: base.layer, color: base.color, x1: x1, y1: y1, x2: x2, y2: y2 }); }
+    function dtext() {
+      if (!str || !tp) return;
+      items.push({ type: 'text', layer: base.layer, color: base.color, x: tp.x, y: tp.y, h: txtH, rot: rad2deg(num(e.textRotation, 0)), str: str });
+    }
+    if (dt === 0 || dt === 1) {
+      // Linear / aligned: dim direction u; E2 = definitionPoint,
+      // E1 = E2 - measurement*u; extension lines from the definition
+      // points to E1/E2 (extended slightly past E by DIMEXE).
+      var ux = 0, uy = 0;
+      if (dt === 1 && s1 && s2) {
+        var dx = s2.x - s1.x, dy = s2.y - s1.y, dl = Math.hypot(dx, dy);
+        if (dl > 0) { ux = dx / dl; uy = dy / dl; }
+      }
+      if (ux === 0 && uy === 0) {
+        var ra = num(e.rotationAngle, 0);
+        ux = Math.cos(ra); uy = Math.sin(ra);
+      }
+      var m = isFinite(meas) ? meas : 0;
+      if (m === 0 && s1 && s2) m = Math.hypot(s2.x - s1.x, s2.y - s1.y);
+      if (defP && m > 0) {
+        var e1x = defP.x - ux * m, e1y = defP.y - uy * m;
+        var e2x = defP.x, e2y = defP.y;
+        dline(e1x, e1y, e2x, e2y);
+        items.push(dimArrow(e1x, e1y, ux, uy, asz, base));
+        items.push(dimArrow(e2x, e2y, -ux, -uy, asz, base));
+        if (s1) {
+          var v1x = e1x - s1.x, v1y = e1y - s1.y, v1l = Math.hypot(v1x, v1y) || 1;
+          dline(s1.x, s1.y, e1x + (v1x / v1l) * exe, e1y + (v1y / v1l) * exe);
+        }
+        if (s2) {
+          var v2x = e2x - s2.x, v2y = e2y - s2.y, v2l = Math.hypot(v2x, v2y) || 1;
+          dline(s2.x, s2.y, e2x + (v2x / v2l) * exe, e2y + (v2y / v2l) * exe);
+        }
+      }
+      dtext();
+    } else if (dt === 2 || dt === 5) {
+      // Angular: lines from the vertex (definitionPoint) to both
+      // definition points. No arc can be reconstructed reliably when
+      // the points coincide — the *D block is the only source then.
+      if (defP && s1) dline(defP.x, defP.y, s1.x, s1.y);
+      if (defP && s2) dline(defP.x, defP.y, s2.x, s2.y);
+      dtext();
+    } else if (dt === 3) {
+      // Diameter: line through the center (definitionPoint) along
+      // textPoint-center, length = measurement, arrowheads at both ends.
+      if (defP && tp && isFinite(meas) && meas > 0) {
+        var ux3 = tp.x - defP.x, uy3 = tp.y - defP.y, ul3 = Math.hypot(ux3, uy3);
+        if (ul3 > 0) {
+          ux3 /= ul3; uy3 /= ul3;
+          var h3 = meas / 2;
+          var a3x = defP.x - ux3 * h3, a3y = defP.y - uy3 * h3;
+          var b3x = defP.x + ux3 * h3, b3y = defP.y + uy3 * h3;
+          dline(a3x, a3y, b3x, b3y);
+          items.push(dimArrow(a3x, a3y, ux3, uy3, asz, base));
+          items.push(dimArrow(b3x, b3y, -ux3, -uy3, asz, base));
+        }
+      }
+      dtext();
+    } else if (dt === 4) {
+      // Radius: line center -> A (at distance = measurement along
+      // center->textPoint), then A -> textPoint; arrowhead at A.
+      if (defP && tp && isFinite(meas) && meas > 0) {
+        var ux4 = tp.x - defP.x, uy4 = tp.y - defP.y, ul4 = Math.hypot(ux4, uy4);
+        if (ul4 > 0) {
+          ux4 /= ul4; uy4 /= ul4;
+          var ax4 = defP.x + ux4 * meas, ay4 = defP.y + uy4 * meas;
+          dline(defP.x, defP.y, ax4, ay4);
+          dline(ax4, ay4, tp.x, tp.y);
+          items.push(dimArrow(ax4, ay4, -ux4, -uy4, asz, base));
+        }
+      }
+      dtext();
+    } else if (dt === 6) {
+      // Ordinate: line from the feature point to the leader end.
+      if (s1 && s2) dline(s1.x, s1.y, s2.x, s2.y);
+      dtext();
+    } else {
+      dtext();
+    }
+    if (!items.length) {
+      ctx.skipped['DIMENSION:no-geometry'] = (ctx.skipped['DIMENSION:no-geometry'] || 0) + 1;
+      return null;
+    }
+    return items.length === 1 ? items[0] : { type: 'group', layer: base.layer, color: base.color, items: items };
   }
 
   // MULTILEADER: text content (contentType 2 = MTEXT) plus its leader
@@ -638,6 +957,24 @@
     }
     var out = [];
     var tc = String(e.textContent || '');
+    // Pre-R2007 byte swap (V189): on R2000/R2004 files the converter
+    // returns textContent with the bytes of each UTF-16 code unit
+    // swapped ("䕌䑁剅" = the bytes of "LEADER"). Repair by extracting
+    // the low byte then the high byte of each code unit — NOT a
+    // code-unit swap, which yields non-ASCII. Accept the repair only
+    // when the result is entirely printable ASCII (0x20-0x7E),
+    // non-empty, and the original was not already all-ASCII; TEXT /
+    // MTEXT are unaffected (codepage strings). Applied BEFORE
+    // parseMText so \P codes in repaired strings are honoured.
+    if (tc && !/^[\x00-\x7F]*$/.test(tc)) {
+      var repaired = '';
+      for (var ri = 0; ri < tc.length; ri++) {
+        var cu = tc.charCodeAt(ri);
+        repaired += String.fromCharCode(cu & 0xFF, (cu >> 8) & 0xFF);
+      }
+      repaired = repaired.replace(/\0+$/, '');
+      if (repaired && /^[\x20-\x7E]+$/.test(repaired)) tc = repaired;
+    }
     if (tc) {
       var pm = parseMText(tc);
       var anchor = e.contentBasePosition || e.textAnchor;
@@ -777,7 +1114,20 @@
     styleEntries.forEach(function (st) {
       if (st && st.name) styleFonts[String(st.name)] = String(st.font || '').toLowerCase();
     });
-    var ctx = { blocks: blocks, skipped: {}, styleFonts: styleFonts };
+    // DIMSTYLE table for the DIMENSION fallback (DIMTXT = text height,
+    // DIMASZ = arrow size, DIMEXE = extension past the dim line).
+    var dimStyles = {};
+    var dimStyleEntries = (db.tables && db.tables.DIMSTYLE && db.tables.DIMSTYLE.entries) || [];
+    dimStyleEntries.forEach(function (s) {
+      if (s && s.name) dimStyles[String(s.name)] = { txt: num(s.DIMTXT, 0) || 0, asz: num(s.DIMASZ, 0) || 0, exe: num(s.DIMEXE, 0) || 0 };
+    });
+    // BLOCK_RECORD handle -> name, so ACAD_TABLE can resolve its
+    // blockRecordHandle to the *T block holding its content.
+    var blockHandles = {};
+    blockEntries.forEach(function (b) {
+      if (b && b.handle) blockHandles[String(b.handle)] = b.name;
+    });
+    var ctx = { blocks: blocks, skipped: {}, styleFonts: styleFonts, dimStyles: dimStyles, blockHandles: blockHandles };
     var entities = [];
     // Accumulate the bounds in the same pass that maps the entities —
     // a separate bounds walk over hundreds of thousands of entities
@@ -885,6 +1235,59 @@
       ? { minX: -10, minY: -10, maxX: 10, maxY: 10 }
       : { minX: bminX, minY: bminY, maxX: bmaxX, maxY: bmaxY };
 
+    // RAY / XLINE resolution (V189): infinite construction lines are
+    // mapped as origin + direction and resolved here, AFTER the bounds
+    // are computed, to ordinary lines spanning the doc-bounds diagonal.
+    // Each converted line's _box is set inline WITHOUT touching the
+    // accumulated doc bounds — a far-out ray origin (Cabinet: -2.4M,
+    // 2.9M) must not inflate the opening fit. The renderer and the
+    // cache codec only know line/polyline/text/circle/point/group, so
+    // no ray leaf may leave this function. A resolved ray's box is
+    // merged into its parent group's box, or the group would be culled
+    // when a ray crosses the viewport but the group box does not.
+    (function resolveInfiniteLines(list) {
+      var diag = Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+      if (!(diag > 0) || !isFinite(diag)) diag = 1;
+      var ub = null;
+      function ubPt(x, y) {
+        if (!ub) ub = { minX: x, maxX: x, minY: y, maxY: y };
+        else {
+          if (x < ub.minX) ub.minX = x;
+          if (x > ub.maxX) ub.maxX = x;
+          if (y < ub.minY) ub.minY = y;
+          if (y > ub.maxY) ub.maxY = y;
+        }
+      }
+      for (var i = 0; i < list.length; i++) {
+        var g = list[i];
+        if (!g) continue;
+        if (g.type === 'group') {
+          var gb = resolveInfiniteLines(g.items || []);
+          if (gb) {
+            if (!g._box) g._box = { minX: gb.minX, maxX: gb.maxX, minY: gb.minY, maxY: gb.maxY };
+            else {
+              if (gb.minX < g._box.minX) g._box.minX = gb.minX;
+              if (gb.maxX > g._box.maxX) g._box.maxX = gb.maxX;
+              if (gb.minY < g._box.minY) g._box.minY = gb.minY;
+              if (gb.maxY > g._box.maxY) g._box.maxY = gb.maxY;
+            }
+            ubPt(gb.minX, gb.minY); ubPt(gb.maxX, gb.maxY);
+          }
+          continue;
+        }
+        if (g.type !== 'ray' && g.type !== 'xline') continue;
+        var ox = g.ox, oy = g.oy, dx = g.dx, dy = g.dy;
+        var x1, y1, x2, y2;
+        if (g.type === 'ray') { x1 = ox; y1 = oy; x2 = ox + dx * diag; y2 = oy + dy * diag; }
+        else { x1 = ox - dx * diag; y1 = oy - dy * diag; x2 = ox + dx * diag; y2 = oy + dy * diag; }
+        g.type = 'line'; g.x1 = x1; g.y1 = y1; g.x2 = x2; g.y2 = y2;
+        delete g.ox; delete g.oy; delete g.dx; delete g.dy;
+        g._box = { minX: Math.min(x1, x2), maxX: Math.max(x1, x2), minY: Math.min(y1, y2), maxY: Math.max(y1, y2) };
+        ubPt(x1, y1); ubPt(x2, y2);
+      }
+      return ub;
+    })(entities);
+
     var doc = {
       entities: entities,
       layers: layers,
@@ -977,17 +1380,22 @@
   // u32 skippedCount + key/value pairs), u32 entityCount, then
   // entities recursively: u8 tag (1 line, 2 polyline, 3 circle,
   // 4 text, 5 point, 6 group), u16 layerIndex, i16 color, then the
-  // type payload (polyline: u8 flags (bit 0 closed, bit 1 fill),
-  // u32 pointCount, f64 pairs, u32 holeCount, then per hole u32
-  // pointCount + f64 pairs; text: 4xf64 + u32 byteLen + utf8;
-  // group: u32 itemCount + items).
+  // type payload (polyline: u8 flags (bit 0 closed, bit 1 fill,
+  // bit 2 wipeout), u32 pointCount, f64 pairs, u32 holeCount, then
+  // per hole u32 pointCount + f64 pairs; text: 4xf64 + u32 byteLen +
+  // utf8; group: u32 itemCount + items).
   // Format 2 (v1.8.13): bulge arcs are the true minor/major arc (not
   // the reflected major arc) and layer-0 block entities inherit the
   // INSERT's layer — both change the mapped geometry, so format-1
   // caches must not be reused.
   // Format 3: a polyline carries its fill flag and its holes — without
   // them a cached reopen would lose every SOLID / solid-HATCH fill.
-  var CACHE_FORMAT = 3;
+  // Format 4 (V189): a polyline carries its wipeout flag (bit 2), and
+  // the mapper now draws DIMENSION / LEADER / RAY / XLINE / OLE2FRAME /
+  // WIPEOUT / MLINE / ACAD_TABLE plus the Arabic-SHX digit guard and the
+  // MULTILEADER byte-swap repair — format-3 caches hold geometry
+  // converted by the old mapper and must be re-converted.
+  var CACHE_FORMAT = 4;
   var _TE = (typeof TextEncoder !== 'undefined') ? new TextEncoder() : null;
   var _TD = (typeof TextDecoder !== 'undefined') ? new TextDecoder() : null;
   function serializeDoc(d) {
@@ -1050,7 +1458,7 @@
       if (g.type === 'line') { wU8(1); wU16(li === undefined ? 0 : li); wI16(col); wF64(g.x1); wF64(g.y1); wF64(g.x2); wF64(g.y2); }
       else if (g.type === 'polyline') {
         wU8(2); wU16(li === undefined ? 0 : li); wI16(col);
-        wU8((g.closed ? 1 : 0) | (g.fill ? 2 : 0)); wU32(g.points.length);
+        wU8((g.closed ? 1 : 0) | (g.fill ? 2 : 0) | (g.wipeout ? 4 : 0)); wU32(g.points.length);
         for (var i = 0; i < g.points.length; i++) { wF64(g.points[i][0]); wF64(g.points[i][1]); }
         var holes = g.holes || [];
         wU32(holes.length);
@@ -1158,6 +1566,7 @@
         }
         g = { type: 'polyline', layer: layer, color: color, points: pts, closed: !!(flags & 1) };
         if (flags & 2) g.fill = true;
+        if (flags & 4) g.wipeout = true;
         if (holes.length) g.holes = holes;
       }
       else if (tag === 3) g = { type: 'circle', layer: layer, color: color, cx: rF64(), cy: rF64(), r: rF64() };
@@ -1189,7 +1598,8 @@
   }
 
   root.DWG = { open: open, serializeDoc: serializeDoc, deserializeDoc: deserializeDoc, CACHE_FORMAT: CACHE_FORMAT };
-  // Test hook (Node harness only): the raw entity mapper, so synthetic
-  // entities (HATCH, INSERT, ...) can be verified without a real DWG file.
-  root.DWG._test = { mapEntity: mapEntity };
+  // Test hook (Node harness only): the raw entity mapper and the
+  // database mapper, so synthetic entities (HATCH, INSERT, ...) can be
+  // verified without a real DWG file.
+  root.DWG._test = { mapEntity: mapEntity, mapDatabase: mapDatabase };
 })(typeof self !== 'undefined' ? self : globalThis);

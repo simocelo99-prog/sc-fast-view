@@ -748,9 +748,11 @@
   var flatLeaves = null;
   var flatOps = null;
   var flatDirty = true;
+  var flatHasWipeout = false; // set by buildFlatLeaves; drawFlatLeaves skips the wipeout pass when false
   function buildFlatLeaves() {
     var list = [];
     var ops = [];
+    flatHasWipeout = false;
     var stack = []; // open group frames: { idx, textExt }
     function enterGroup(g) {
       var marker = { type: 'groupOpen', box: g._box || entityBounds(g), textExt: 0, end: 0 };
@@ -768,6 +770,7 @@
     function walk(g) {
       if (!g) return;
       if (g.type === 'group') { enterGroup(g); return; }
+      if (g.wipeout) flatHasWipeout = true;
       g._giantMax = giantThreshold(g.layer);
       g._ckey = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
       // Effective ACI once per file load — the measurement report reads
@@ -833,8 +836,13 @@
     // ---- fill pre-pass: SOLID / solid-HATCH fills draw UNDER all strokes
     // and text, so a filled arrow never covers a line or a label. Same
     // guards as the main loop below (hidden layers, viewport culling,
-    // sub-pixel and giant skips) — a fill the main
-    // loop would skip must not appear here either. 'evenodd' matches
+    // sub-pixel skips) — EXCEPT the giant rule (V189): a fill is an
+    // area, not a line, and the rule was hiding the 30-70u equipment
+    // pads on VG5/B6 layer 0; the knot the rule exists for is stroked
+    // polylines, which the main loop still hides. WIPEOUT leaves are
+    // NOT painted here either — a wipeout is a mask and has its own
+    // pass after the strokes (see the end of this function).
+    // 'evenodd' matches
     // AutoCAD's Normal island style: a loop inside a hole fills again,
     // and separate loops (a pole symbol's discs + rectangles) all fill.
     for (var fi = 0; fi < ops.length; fi++) {
@@ -851,6 +859,7 @@
       }
       var fg = fop;
       if (!fg || fg._deleted || !fg.fill) continue;
+      if (fg.wipeout) continue; // masks paint in the wipeout pass, after strokes
       if (state.hiddenLayers[fg.layer]) continue;
       if (fg._giantMax === undefined) fg._giantMax = giantThreshold(fg.layer);
       if (fg._ckey === undefined) fg._ckey = (fg.color === undefined || fg.color === null ? 256 : fg.color) + '|' + (fg.layer || '0');
@@ -861,7 +870,6 @@
         if (fb.maxX < x0 || fb.minX > x1 || fb.maxY < y0 || fb.minY > y1) continue;
       }
       if ((fb.maxX - fb.minX) < tooSmallT && (fb.maxY - fb.minY) < tooSmallT) continue;
-      if (!showGiants && Math.max(fb.maxX - fb.minX, fb.maxY - fb.minY) > fg._giantMax) continue;
       var fc = colorCache[fg._ckey];
       if (fc === undefined) { fc = resolveColor(fg); colorCache[fg._ckey] = fc; }
       ctx.fillStyle = fc;
@@ -992,6 +1000,36 @@
       }
     }
     flush();
+    // ---- wipeout pass (V189): WIPEOUT masks paint AFTER all strokes
+    // (and after text, which the main loop already drew) so they hide
+    // the geometry beneath them — painting them in the fill pre-pass
+    // would put them UNDER the strokes they must mask. Painted in the
+    // canvas background colour. Order note: a wipeout overlapping a
+    // label covers the label too — the single-loop structure cannot
+    // paint text after masks without a second text pass; wipeouts in
+    // these files mask linework, so this is the honest trade-off.
+    // Skipped entirely when the document has no wipeout leaf.
+    if (flatHasWipeout) {
+      ctx.fillStyle = bgColor();
+      for (var wi = 0; wi < ops.length; wi++) {
+        var wop = ops[wi];
+        if (wop.type === 'groupOpen') {
+          if (wop.box && (wop.box.maxX < x0 || wop.box.minX > x1 || wop.box.maxY < y0 || wop.box.minY > y1)) wi = wop.end - 1;
+          continue;
+        }
+        var wg = wop;
+        if (!wg || wg._deleted || !wg.wipeout) continue;
+        if (state.hiddenLayers[wg.layer]) continue;
+        var wb = wg._box || entityBounds(wg);
+        if (!wb) continue;
+        if (settings.fastRender) { if (wb.maxX < x0 || wb.minX > x1 || wb.maxY < y0 || wb.minY > y1) continue; }
+        if ((wb.maxX - wb.minX) < tooSmallT && (wb.maxY - wb.minY) < tooSmallT) continue;
+        ctx.beginPath();
+        fillLoop(wg.points, wb);
+        (wg.holes || []).forEach(function (h) { fillLoop(h, wb); });
+        ctx.fill('evenodd');
+      }
+    }
   }
 
   function drawGrid() {
@@ -1382,9 +1420,15 @@
   // screen on the phone (v1.7.4 failed in the field for exactly this
   // reason, while the Node harness — whose putImageData stub was a
   // no-op — showed the plan fine). fillRect adds the dots on top.
-  // It only runs at low zoom and only when no gesture is in progress
-  // (during a pan/pinch the fast path draws, and the detail returns
-  // when the gesture ends — see endPointer).
+  // This pass plots every sub-pixel entity as a visible dot.
+  // It MUST draw with fillRect (which composites ON TOP of the canvas).
+  // An earlier version used putImageData with a mostly-transparent
+  // ImageData buffer — but putImageData REPLACES the pixels (it does
+  // not blend), so the transparent buffer ERASED the background, the
+  // grid and every line the normal path had just drawn, leaving a blank
+  // screen on the phone (v1.7.4 failed in the field for exactly this
+  // reason, while the Node harness — whose putImageData stub was a
+  // no-op — showed the plan fine). fillRect adds the dots on top.
   var tinyColorCache = {};
   function hslToRgb(h, s, l) {
     s /= 100; l /= 100;
@@ -1421,18 +1465,18 @@
   }
   function drawTinyPixels(x0, y0, x1, y1) {
     if (!state.doc || !state.doc.entities) return;
-    // The opening (site-plan) view sits at scale*dpr ≈ 0.52 on a
-    // portrait phone and ≈ 1.02 in landscape on the 29.18MB file —
-    // and the plan there is millions of sub-pixel entities the normal
-    // path skips, so the dots are what make the villas read as
-    // drawings at all instead of empty outlines. Only stop above 1.5:
-    // zoomed in past that, the normal path draws the detail itself.
-    // (The old 0.3 gate predates the wide saved-view opening: at 0.52
-    // the dots never ran, so the villas rendered as empty boxes.)
-    if (state.scale * dpr >= 1.5) return;
-    // skip while a gesture is in progress (panning/pinching) — the fast
-    // path draws, and the detail returns when the gesture ends
-    if (typeof pointers !== 'undefined' && pointers.size > 0) return;
+    // V190 (2026-12-02): this pass runs at EVERY zoom and DURING gestures.
+    // The old gate (scale*dpr >= 1.5) and the gesture skip made sub-pixel
+    // content vanish at mid-zoom and whenever the user pinched — the
+    // user's filmed bug (Cabinet: ~720k in-view leaves dropped at sdp 1.5,
+    // 0 dots). Nothing may disappear: a sub-pixel entity is a dot in its
+    // own colour until it is big enough to draw as a line, at any zoom.
+    // Cost on the 29MB Cabinet file is ~200ms/frame in Node at mid-zoom
+    // (measured in the V190 sweep); the rAF coalescing in requestRender
+    // already caps renders to one per animation frame, so a slow frame
+    // lags the gesture instead of queueing up. A spatial index is the
+    // future optimisation if that lag ever bites in the field — it must
+    // never be bought back by dropping content.
     var cw = canvas.width, ch = canvas.height;
     if (!cw || !ch) return;
     // collect distinct device pixels (first color wins if several
@@ -1449,7 +1493,21 @@
         return;
       }
       if (state.hiddenLayers[g.layer]) return;
-      if (g.type === 'text' || g.type === 'point') return;
+      // Text below the draw threshold never draws in the main loop, so
+      // it gets a dot in its own colour (V190: labels vanished at
+      // mid-zoom — 8,295 of them at the Cabinet opening alone). A text
+      // big enough to draw is skipped here; the main loop draws it.
+      // Its bounds are the anchor point, plotted as a dot below.
+      if (g.type === 'text') {
+        if (g.h !== undefined && g.h !== null && g.h >= 1.5 / (scale * dpr)) return;
+      } else if (g.type === 'point') {
+        // Points draw as crosses in the main loop — except when their
+        // group is pruned as sub-pixel. The dot covers that case;
+        // where the cross draws, the dot hides underneath it.
+      }
+      // A sub-pixel wipeout is a mask, not geometry — plotting it as a
+      // coloured dot would paint over the mask it is meant to be.
+      if (g.wipeout) return;
       var b = entityBounds(g);
       if (!b) return;
       if (b.maxX < x0 || b.minX > x1 || b.maxY < y0 || b.minY > y1) return;
@@ -4488,7 +4546,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.16', code: 52 };
+  var APP_VERSION = { version: '1.8.17', code: 53 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
