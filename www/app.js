@@ -228,8 +228,26 @@
     // lines were 2.9px and dense detail turned into grey scribble).
     // A user who explicitly turns on the lineweight setting still gets
     // thick lines (2.4*dpr, uncapped — their choice).
-    if (!settings.lineweight) w = Math.min(w, 1);
+    // V192: when the setting is off the cap is no longer a flat 1 device
+    // px — see minMarkPx(): 1 device px at overview, growing to 1 CSS px
+    // through the sparse mid-zoom band.
+    if (!settings.lineweight) w = minMarkPx();
     return w;
+  }
+
+  // V192 (2026-12-02): minimum visible mark, in device px, growing with
+  // zoom. At overview (sdp < 1) marks are dense — 1 device px keeps them
+  // crisp (v1.7.9 lesson: thicker marks merge into grey blobs). Through
+  // the sparse mid-zoom band the mark grows smoothly with sdp to 1 CSS px
+  // (dpr device px): at DPR 3 a 1-device-px mark is ~0.06mm, below the
+  // eye's resolution limit, so mid-zoom content read as faint smudges
+  // even though nothing was dropped (V191: DROPPED = 0 at every zoom, yet
+  // the user still saw "disappearing" — 90% of in-view leaves at 3x zoom
+  // existed only as 1-device-px dots/hairlines). Same rule for strokes
+  // and tiny-pass dots so both stay visible.
+  function minMarkPx() {
+    var sdp = state.scale * dpr;
+    return Math.min(dpr, Math.max(1, sdp));
   }
 
   function resize() {
@@ -1523,12 +1541,15 @@
     state.doc.entities.forEach(plot);
     if (!pixels.size) return;
     // draw the dots, batched by color (one fillStyle per color).
-    // 1 device px at the opening zoom (scale*dpr >= 0.3): 2x2 dots
-    // merge into solid grey blobs where the villas are dense, while
-    // DWG FastView shows them as fine textured outlines. Keep 2x2
-    // only far out, where the dots are sparse and need the extra size
-    // to be seen at all.
-    var dot = (state.scale * dpr >= 0.3) ? 1 : 2;
+    // V192: the dot size follows minMarkPx() — 1 device px at the opening
+    // zoom (scale*dpr < 1), growing smoothly to 1 CSS px (dpr device px)
+    // through the sparse mid-zoom band. The old flat 1px rule made
+    // mid-zoom content unreadable on a ~400 PPI phone even though nothing
+    // was dropped (V191). Far out (sdp < 0.3) dots stay 2 device px as
+    // before: there they are sparse and need the size to be seen at all.
+    // 1-CSS-px dots are NOT used at the opening zoom: the marks are dense
+    // there and would merge into solid grey blobs (the v1.7.9 lesson).
+    var dot = (state.scale * dpr >= 0.3) ? minMarkPx() : 2;
     var byColor = new Map();
     pixels.forEach(function (rgb, key) {
       var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
@@ -4546,7 +4567,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.17', code: 53 };
+  var APP_VERSION = { version: '1.8.18', code: 54 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
