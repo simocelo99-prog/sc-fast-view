@@ -766,6 +766,7 @@
   var flatLeaves = null;
   var flatOps = null;
   var flatDirty = true;
+  var spatialIndex = null; // V199: quadtree index over flatOps (built lazily, rebuilt when flatLeaves rebuilds)
   var flatHasWipeout = false; // set by buildFlatLeaves; drawFlatLeaves skips the wipeout pass when false
   function buildFlatLeaves() {
     var list = [];
@@ -814,12 +815,215 @@
     flatLeaves = list;
     flatOps = ops;
     flatDirty = false;
+    spatialIndex = null; // V199: index rebuilt lazily on next draw
     return list;
   }
+
+  // ---------- V199: QUADTREE spatial index over flatOps (from V197 scratch v3) ----------
+  // v1 (uniform grid) FAILED on Cabinet: the doc bounds span 26.9M x 38.6M
+  // units (a few stray entities at +/-35M) while the real content sits in
+  // ~2k-unit islands, so the grid's 661k-unit cells put 2.39M ops in ONE
+  // cell and every query returned ~everything (frames 3x SLOWER). A
+  // quadtree subdivides by DENSITY, not by global extent, so sparse
+  // outlier regions stay shallow and dense villa clusters split deep.
+  // Build: ops partitioned by their (text-extent-expanded) box; an op
+  // whose box straddles a split stays in the parent. Node extent = the
+  // quadrant bounds, which contain every member op's box by construction,
+  // so a query visiting nodes whose extent intersects the view finds every
+  // in-view op. Query returns op indices in document order (radix sort),
+  // so paint order — and every pixel — is unchanged. No leaf is dropped:
+  // the query can only over-include; the draw loops re-check everything.
+  // When the query would return >60% of all ops it falls back to the dense
+  // full scan (overview), and when fastRender is off it always scans full.
+  // V199 early-bail: the traversal stops the moment the collected count
+  // passes 60% of all ops, so the overview query returns the dense list
+  // without walking the whole tree first.
+  var _qStamp = new Int32Array(0);
+  var _qGen = 0;
+  var _qOut = new Int32Array(0);
+  var _rsBufA = new Int32Array(0);
+  var _rsBufB = new Int32Array(0);
+  var _rsCnt = new Uint32Array(65536);
+  function radixSortAsc(arr, k) {
+    if (k < 2) return arr;
+    if (_rsBufA.length < k) { _rsBufA = new Int32Array(k); _rsBufB = new Int32Array(k); }
+    var cnt = _rsCnt, i, j, v;
+    cnt.fill(0);
+    for (i = 0; i < k; i++) cnt[arr[i] & 65535]++;
+    var sum = 0;
+    for (j = 0; j < 65536; j++) { var c = cnt[j]; cnt[j] = sum; sum += c; }
+    for (i = 0; i < k; i++) { v = arr[i]; _rsBufA[cnt[v & 65535]++] = v; }
+    cnt.fill(0);
+    for (i = 0; i < k; i++) cnt[(_rsBufA[i] >>> 16) & 65535]++;
+    sum = 0;
+    for (j = 0; j < 65536; j++) { var c2 = cnt[j]; cnt[j] = sum; sum += c2; }
+    for (i = 0; i < k; i++) { v = _rsBufA[i]; _rsBufB[cnt[(v >>> 16) & 65535]++] = v; }
+    return _rsBufB;
+  }
+  var QT_LEAF_CAP = 128;
+  var QT_MAX_DEPTH = 26;
+  function buildSpatialIndex() {
+    var t0 = performance.now();
+    var ops = flatOps;
+    var n = ops.length;
+    // expanded query box per op (same rule as the draw loops)
+    var qx0 = new Float64Array(n), qy0 = new Float64Array(n), qx1 = new Float64Array(n), qy1 = new Float64Array(n);
+    var hasBox = new Uint8Array(n);
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    var noBox = 0;
+    var i;
+    for (i = 0; i < n; i++) {
+      var op = ops[i];
+      var b = op.type === 'groupOpen' ? op.box : (op._box || entityBounds(op));
+      if (!b) { noBox++; continue; }
+      var ex = 0;
+      if (op.type === 'groupOpen') ex = op.textExt || 0;
+      else if (op.type === 'text') {
+        ex = op._textExt;
+        if (ex === undefined) {
+          var ml = 0;
+          (op.str || '').split('\n').forEach(function (ln) { if (ln.length > ml) ml = ln.length; });
+          ex = op._textExt = ml * 0.65 * (op.h || 0) + (op.h || 0);
+        }
+      }
+      hasBox[i] = 1;
+      qx0[i] = b.minX - ex; qy0[i] = b.minY - ex; qx1[i] = b.maxX + ex; qy1[i] = b.maxY + ex;
+      if (qx0[i] < minX) minX = qx0[i];
+      if (qy0[i] < minY) minY = qy0[i];
+      if (qx1[i] > maxX) maxX = qx1[i];
+      if (qy1[i] > maxY) maxY = qy1[i];
+    }
+    if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 1; maxY = 1; }
+    if (maxX - minX < 1e-9) maxX = minX + 1;
+    if (maxY - minY < 1e-9) maxY = minY + 1;
+    var nodes = []; // {x0,y0,x1,y1, ops:Int32Array|null, kids:[n,n,n,n]|null}
+    var maxDepthSeen = 0;
+    function buildNode(list, x0, y0, x1, y1, depth) {
+      var nodeIdx = nodes.length;
+      var node = { x0: x0, y0: y0, x1: x1, y1: y1, ops: null, kids: null };
+      nodes.push(node);
+      if (depth > maxDepthSeen) maxDepthSeen = depth;
+      if (list.length <= QT_LEAF_CAP || depth >= QT_MAX_DEPTH || (x1 - x0) < 1e-9 || (y1 - y0) < 1e-9) {
+        node.ops = Int32Array.from(list);
+        return nodeIdx;
+      }
+      var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+      var c0 = [], c1 = [], c2 = [], c3 = [], stay = [];
+      for (var li = 0; li < list.length; li++) {
+        var oi = list[li];
+        var left = qx1[oi] <= mx, right = qx0[oi] >= mx, bottom = qy1[oi] <= my, top = qy0[oi] >= my;
+        if (left && bottom) c0.push(oi);
+        else if (right && bottom) c1.push(oi);
+        else if (left && top) c2.push(oi);
+        else if (right && top) c3.push(oi);
+        else stay.push(oi);
+      }
+      // If a split separates nothing (all straddle), stop: keep as leaf.
+      if (!c0.length && !c1.length && !c2.length && !c3.length) {
+        node.ops = Int32Array.from(list);
+        return nodeIdx;
+      }
+      node.ops = Int32Array.from(stay);
+      node.kids = [
+        buildNode(c0, x0, y0, mx, my, depth + 1),
+        buildNode(c1, mx, y0, x1, my, depth + 1),
+        buildNode(c2, x0, my, mx, y1, depth + 1),
+        buildNode(c3, mx, my, x1, y1, depth + 1),
+      ];
+      return nodeIdx;
+    }
+    var all = [];
+    for (i = 0; i < n; i++) if (hasBox[i]) all.push(i);
+    buildNode(all, minX, minY, maxX, maxY, 0);
+    var hist = { leaf0: 0, leafSmall: 0, leafCap: 0, leafBig: 0, leafHuge: 0, stayOps: 0, leafOps: 0, maxNodeOps: 0, bigNodes: [] };
+    for (var hni = 0; hni < nodes.length; hni++) {
+      var hn = nodes[hni];
+      var hl = hn.ops ? hn.ops.length : 0;
+      if (hl > hist.maxNodeOps) hist.maxNodeOps = hl;
+      if (hn.kids) hist.stayOps += hl;
+      else hist.leafOps += hl;
+      if (!hn.kids) {
+        if (hl === 0) hist.leaf0++;
+        else if (hl <= QT_LEAF_CAP) hist.leafSmall++;
+        else if (hl <= 1000) hist.leafCap++;
+        else if (hl <= 10000) hist.leafBig++;
+        else { hist.leafHuge++; if (hist.bigNodes.length < 8) hist.bigNodes.push({ node: hni, ops: hl, x0: +hn.x0.toFixed(0), y0: +hn.y0.toFixed(0), x1: +hn.x1.toFixed(0), y1: +hn.y1.toFixed(0) }); }
+      }
+    }
+    var denseList = new Int32Array(n);
+    for (i = 0; i < n; i++) denseList[i] = i;
+    if (_qStamp.length < n) _qStamp = new Int32Array(n);
+    var buildMs = performance.now() - t0;
+    // memory: op indices (one Int32Array per node, total n) + dense + stamp
+    var memBytes = (n * 4) + denseList.byteLength + _qStamp.byteLength;
+    spatialIndex = {
+      nodes: nodes, rootX0: minX, rootY0: minY, rootX1: maxX, rootY1: maxY,
+      nOps: n, denseList: denseList, noBox: noBox, buildMs: buildMs, memBytes: memBytes,
+      maxDepth: maxDepthSeen, nodeCount: nodes.length,
+      lastBox: null, lastResult: null, lastQueryMs: 0, lastQueryK: 0, lastDense: false, lastNodes: 0, lastBailed: false,
+    };
+    window.__v197idx = { buildMs: +buildMs.toFixed(1), nodes: nodes.length, maxDepth: maxDepthSeen, memMB: +(memBytes / 1048576).toFixed(1), noBox: noBox, hist: hist };
+    __tinySized = false; // new file / flat rebuild: re-size pools from its warm-up frame
+    return spatialIndex;
+  }
+  function querySpatialIndex(x0, y0, x1, y1) {
+    var idx = spatialIndex;
+    if (!idx) return null;
+    if (idx.lastBox && idx.lastBox[0] === x0 && idx.lastBox[1] === y0 && idx.lastBox[2] === x1 && idx.lastBox[3] === y1) return idx.lastResult;
+    var t0 = performance.now();
+    var result;
+    if (!settings.fastRender) {
+      result = idx.denseList; // fastRender off draws everything — full scan, as before
+      idx.lastDense = true; idx.lastNodes = 0;
+    } else {
+      _qGen++;
+      if (_qGen > 2000000000) { _qStamp.fill(0); _qGen = 1; }
+      if (_qOut.length < idx.nOps) _qOut = new Int32Array(idx.nOps);
+      var k = 0;
+      var bailed = false;
+      var stack = [0];
+      var nodesVisited = 0;
+      var nodes = idx.nodes;
+      while (stack.length) {
+        var ni = stack.pop();
+        var nd = nodes[ni];
+        nodesVisited++;
+        if (nd.x1 < x0 || nd.x0 > x1 || nd.y1 < y0 || nd.y0 > y1) continue;
+        var opl = nd.ops;
+        for (var p = 0; p < opl.length; p++) {
+          var oi = opl[p];
+          if (_qStamp[oi] !== _qGen) { _qStamp[oi] = _qGen; _qOut[k++] = oi; }
+        }
+        // V199 early-bail: dense view — stop traversing, dense list wins.
+        if (k > 0.6 * idx.nOps) { bailed = true; break; }
+        if (nd.kids) {
+          stack.push(nd.kids[0], nd.kids[1], nd.kids[2], nd.kids[3]);
+        }
+      }
+      idx.lastNodes = nodesVisited;
+      idx.lastBailed = bailed;
+      if (bailed || k > 0.6 * idx.nOps) {
+        result = idx.denseList; // most of the doc is in view — a scan is the right algorithm
+        idx.lastDense = true;
+      } else {
+        result = radixSortAsc(_qOut, k).subarray(0, k);
+        idx.lastDense = false;
+      }
+    }
+    idx.lastBox = [x0, y0, x1, y1];
+    idx.lastResult = result;
+    idx.lastQueryMs = performance.now() - t0;
+    idx.lastQueryK = result.length;
+    window.__v197idx = { buildMs: +idx.buildMs.toFixed(1), nodes: idx.nodeCount, maxDepth: idx.maxDepth, memMB: +(idx.memBytes / 1048576).toFixed(1), noBox: idx.noBox, lastK: result.length, lastMs: +idx.lastQueryMs.toFixed(2), dense: idx.lastDense, nodesVisited: idx.lastNodes, bailed: idx.lastBailed, hist: idx.hist };
+    return result;
+  }
+
   function drawFlatLeaves(x0, y0, x1, y1) {
     if (flatDirty || !flatLeaves) buildFlatLeaves();
     var ops = flatOps;
     if (!ops || !ops.length) return;
+    if (!spatialIndex) buildSpatialIndex();
+    var _qlist = querySpatialIndex(x0, y0, x1, y1); // document-order op indices in view (dense full scan when most is in view)
     var showGiants = settings.showGiantLoops;
     var sdp = state.scale * dpr;
     var tooSmallT = 1.5 / sdp;
@@ -861,7 +1065,8 @@
     function segWFor(x1, y1, x2, y2) {
       if (!widthVaries) return boldW;
       var dx = x2 - x1, dy = y2 - y1;
-      return segWidth(Math.sqrt(dx * dx + dy * dy));
+      var thinLenSq = thinLen * thinLen;
+      return (dx * dx + dy * dy) < thinLenSq ? thinW : boldW;
     }
     function segTo(c, x, y) {
       var w = segWFor(pathEndX, pathEndY, x, y);
@@ -917,7 +1122,8 @@
     // 'evenodd' matches
     // AutoCAD's Normal island style: a loop inside a hole fills again,
     // and separate loops (a pole symbol's discs + rectangles) all fill.
-    for (var fi = 0; fi < ops.length; fi++) {
+    for (var _qi = 0; _qi < _qlist.length; _qi++) {
+      var fi = _qlist[_qi];
       var fop = ops[fi];
       if (fop.type === 'groupOpen') {
         var fgb = fop.box;
@@ -925,7 +1131,7 @@
           var fgex = fop.textExt || 0;
           var fgTooSmall = (fgb.maxX - fgb.minX + 2 * fgex) < tooSmallT && (fgb.maxY - fgb.minY + 2 * fgex) < tooSmallT;
           var fgOutside = settings.fastRender && (fgb.maxX + fgex < x0 || fgb.minX - fgex > x1 || fgb.maxY + fgex < y0 || fgb.minY - fgex > y1);
-          if (fgTooSmall || fgOutside) { fi = fop.end - 1; continue; }
+          if (fgTooSmall || fgOutside) { while (_qi + 1 < _qlist.length && _qlist[_qi + 1] < fop.end) _qi++; continue; }
         }
         continue;
       }
@@ -947,10 +1153,11 @@
       ctx.fillStyle = fc;
       ctx.beginPath();
       fillLoop(fg.points, fb);
-      (fg.holes || []).forEach(function (h) { fillLoop(h, fb); });
+      if (fg.holes) fg.holes.forEach(function (h) { fillLoop(h, fb); });
       ctx.fill('evenodd');
     }
-    for (var i = 0; i < ops.length; i++) {
+    for (var _qi = 0; _qi < _qlist.length; _qi++) {
+      var i = _qlist[_qi];
       var op = ops[i];
       if (op.type === 'groupOpen') {
         // Whole-subtree pruning, as the old recursive drawEntity did:
@@ -962,7 +1169,7 @@
           var gex = op.textExt || 0;
           var gTooSmall = (gb.maxX - gb.minX + 2 * gex) < tooSmallT && (gb.maxY - gb.minY + 2 * gex) < tooSmallT;
           var gOutside = settings.fastRender && (gb.maxX + gex < x0 || gb.minX - gex > x1 || gb.maxY + gex < y0 || gb.minY - gex > y1);
-          if (gTooSmall || gOutside) { i = op.end - 1; continue; }
+          if (gTooSmall || gOutside) { while (_qi + 1 < _qlist.length && _qlist[_qi + 1] < op.end) _qi++; continue; }
         }
         continue;
       }
@@ -1084,10 +1291,11 @@
     // Skipped entirely when the document has no wipeout leaf.
     if (flatHasWipeout) {
       ctx.fillStyle = bgColor();
-      for (var wi = 0; wi < ops.length; wi++) {
+      for (var _qi = 0; _qi < _qlist.length; _qi++) {
+        var wi = _qlist[_qi];
         var wop = ops[wi];
         if (wop.type === 'groupOpen') {
-          if (wop.box && (wop.box.maxX < x0 || wop.box.minX > x1 || wop.box.maxY < y0 || wop.box.minY > y1)) wi = wop.end - 1;
+          if (wop.box && (wop.box.maxX < x0 || wop.box.minX > x1 || wop.box.maxY < y0 || wop.box.minY > y1)) { while (_qi + 1 < _qlist.length && _qlist[_qi + 1] < wop.end) _qi++; }
           continue;
         }
         var wg = wop;
@@ -1099,7 +1307,7 @@
         if ((wb.maxX - wb.minX) < tooSmallT && (wb.maxY - wb.minY) < tooSmallT) continue;
         ctx.beginPath();
         fillLoop(wg.points, wb);
-        (wg.holes || []).forEach(function (h) { fillLoop(h, wb); });
+        if (wg.holes) wg.holes.forEach(function (h) { fillLoop(h, wb); });
         ctx.fill('evenodd');
       }
     }
@@ -1503,6 +1711,7 @@
   // reason, while the Node harness — whose putImageData stub was a
   // no-op — showed the plan fine). fillRect adds the dots on top.
   var tinyColorCache = {};
+  var tinyRgbCache = {}; // V197-opt E1: rgb array + 'r,g,b' key per _ckey, reset per render
   function hslToRgb(h, s, l) {
     s /= 100; l /= 100;
     var c = (1 - Math.abs(2 * l - 1)) * s;
@@ -1536,6 +1745,68 @@
     tinyColorCache[css] = c;
     return c;
   }
+  // ---------- V198-GC: pooled typed-array storage for the tiny pass ----------
+  // Per-frame segment arrays (77k ≈ 8 MB at Cabinet mid, 533k ≈ 55 MB at
+  // overview) are the dominant allocator and the GC-spike driver. These
+  // pools are allocated ONCE (typed-array backing stores live outside the
+  // JS heap) and reused every frame: per-frame JS allocation ≈ 0. Pools
+  // are keyed by packed RGB (same batching as the old 'r,g,b' string keys),
+  // created lazily per colour, and NEVER grown mid-frame — on overflow the
+  // pool is stroked/filled and reset (pixel-identical: every tiny segment
+  // is its own moveTo+lineTo subpath, every dot its own fillRect).
+  var __TINY_SEG_CAP = 32768; // segments per colour pool (x4 doubles in the buffer)
+  var __TINY_DOT_CAP = 8192;  // dot pixels per colour pool
+  var __tinySegPools = new Map(); // packedRgb -> {buf:Float64Array, n, rgb}
+  var __tinyDotPools = new Map(); // packedRgb -> {buf:Int32Array, n, rgb}
+  var __tinyStamp = null, __tinyStampW = 0, __tinyStampH = 0, __tinyStampGen = 0;
+  var __tinySegTotal = 0, __tinyDotTotal = 0;
+  var __tinySeq = 0; // V199: per-frame first-push sequence (batch draw order)
+  var __tinyDrawArr = []; // V199: reused sort buffer for the draw phase
+  var __tinySized = false; // pools sized once from the warm-up frame's totals (below)
+  window.__tinyFlushes = 0; // overflow flushes this frame (draw-phase strokes do NOT count)
+  window.__tinyPoolStats = function () { // debug: max segments / dots per colour pool
+    var ms = 0, md = 0, nc = 0;
+    __tinySegPools.forEach(function (q) { if (q.tot > ms) ms = q.tot; nc++; });
+    __tinyDotPools.forEach(function (q) { if (q.tot > md) md = q.tot; });
+    return { maxSegPerColour: ms, maxDotPerColour: md, colours: nc };
+  };
+  function __tinySegPool(packed, rgbStr) {
+    var p = __tinySegPools.get(packed);
+    if (!p) { p = { buf: new Float64Array(__TINY_SEG_CAP * 4), n: 0, tot: 0, seq: 0, rgb: rgbStr }; __tinySegPools.set(packed, p); }
+    return p;
+  }
+  function __tinyDotPool(packed, rgbStr) {
+    var p = __tinyDotPools.get(packed);
+    if (!p) { p = { buf: new Int32Array(__TINY_DOT_CAP), n: 0, tot: 0, seq: 0, rgb: rgbStr }; __tinyDotPools.set(packed, p); }
+    return p;
+  }
+  function __tinyDrawSeg(p) {
+    if (!p.n) return;
+    ctx.strokeStyle = p.rgb;
+    ctx.beginPath();
+    var b = p.buf;
+    for (var i = 0; i < p.n; i += 4) { ctx.moveTo(b[i], b[i + 1]); ctx.lineTo(b[i + 2], b[i + 3]); }
+    ctx.stroke();
+    p.n = 0;
+  }
+  function __tinyFlushSeg(p) { __tinyDrawSeg(p); window.__tinyFlushes++; } // overflow only
+  function __tinyPushSeg(p, x1, y1, x2, y2) {
+    if (p.n + 4 > p.buf.length) __tinyFlushSeg(p); // pool full: draw what we have, keep going
+    if (!p.tot) p.seq = ++__tinySeq; // first push this frame: batch order = this view's first-seen order
+    var b = p.buf, n = p.n;
+    b[n] = x1; b[n + 1] = y1; b[n + 2] = x2; b[n + 3] = y2;
+    p.n = n + 4;
+    p.tot++;
+    __tinySegTotal++;
+  }
+  function __tinyDrawDot(p, cw, dot) {
+    if (!p.n) return;
+    ctx.fillStyle = p.rgb;
+    var b = p.buf;
+    for (var i = 0; i < p.n; i++) { var key = b[i]; ctx.fillRect(key % cw, (key / cw) | 0, dot, dot); }
+    p.n = 0;
+  }
+  function __tinyFlushDot(p, cw, dot) { __tinyDrawDot(p, cw, dot); window.__tinyFlushes++; } // overflow only
   function drawTinyPixels(x0, y0, x1, y1) {
     if (!state.doc || !state.doc.entities) return;
     // V190 (2026-12-02): this pass runs at EVERY zoom and DURING gestures.
@@ -1568,14 +1839,25 @@
     // from the file.
     var cw = canvas.width, ch = canvas.height;
     if (!cw || !ch) return;
-    // collect distinct device pixels (first color wins if several
-    // entities land on the same pixel)
-    var pixels = new Map();
-    // V193: sub-pixel line/polyline leaves collected as stroke segments
-    // (device coords) instead of centre dots, so a chain of connected
-    // tiny segments renders as a continuous line.
-    var strokes = new Map();
+    // V198-GC: pooled storage (see above) — no per-frame Maps, no
+    // per-segment arrays. Dot size is needed by the overflow flush during
+    // plot(), so it is computed here instead of after the walk.
     var scale = state.scale;
+    var dot = (state.scale * dpr >= 0.3) ? minMarkPx() : 2;
+    // first-wins dot stamp: one Uint32 per device pixel (off-heap), one
+    // generation per render; realloc only when the canvas size changes.
+    if (!__tinyStamp || __tinyStampW !== cw || __tinyStampH !== ch) { __tinyStamp = new Uint32Array(cw * ch); __tinyStampW = cw; __tinyStampH = ch; __tinyStampGen = 0; }
+    __tinyStampGen++;
+    if (__tinyStampGen >= 2147483647) { __tinyStamp.fill(0); __tinyStampGen = 1; }
+    __tinySegPools.forEach(function (p) { p.n = 0; p.tot = 0; });
+    __tinyDotPools.forEach(function (p) { p.n = 0; p.tot = 0; });
+    __tinySegTotal = 0; __tinyDotTotal = 0;
+    window.__tinyFlushes = 0;
+    // thin-stroke state up front: a pool flush during plot() must stroke
+    // with the same 1px round state as the draw phase below.
+    ctx.lineWidth = 1;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     function plot(g) {
       if (!g || g._deleted) return;
       if (g.type === 'group') {
@@ -1622,17 +1904,18 @@
       // chain). Filled leaves stay dots: a tiny fill is an area, and a
       // 1px outline would misrepresent it as hollow.
       if ((g.type === 'line' || g.type === 'polyline') && !g.fill) {
-        var rgb = cssToRgb(resolveColor(g));
-        var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
-        var arr = strokes.get(k);
-        if (!arr) { arr = []; strokes.set(k, arr); }
+        var ck = g._ckey;
+        if (ck === undefined) ck = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+        var rgbK = tinyRgbCache[ck];
+        if (!rgbK) { var rgb0 = cssToRgb(resolveColor(g)); rgbK = tinyRgbCache[ck] = { rgb: rgb0, packed: (rgb0[0] << 16) | (rgb0[1] << 8) | rgb0[2], rgbStr: 'rgb(' + rgb0[0] + ',' + rgb0[1] + ',' + rgb0[2] + ')' }; }
+        var __sp = __tinySegPool(rgbK.packed, rgbK.rgbStr);
         if (g.type === 'line') {
-          arr.push([w2sx(g.x1), w2sy(g.y1), w2sx(g.x2), w2sy(g.y2)]);
+          __tinyPushSeg(__sp, w2sx(g.x1), w2sy(g.y1), w2sx(g.x2), w2sy(g.y2));
         } else if (g.points && g.points.length > 1) {
           for (var i = 1; i < g.points.length; i++) {
-            arr.push([w2sx(g.points[i - 1][0]), w2sy(g.points[i - 1][1]), w2sx(g.points[i][0]), w2sy(g.points[i][1])]);
+            __tinyPushSeg(__sp, w2sx(g.points[i - 1][0]), w2sy(g.points[i - 1][1]), w2sx(g.points[i][0]), w2sy(g.points[i][1]));
           }
-          if (g.closed) arr.push([w2sx(g.points[g.points.length - 1][0]), w2sy(g.points[g.points.length - 1][1]), w2sx(g.points[0][0]), w2sy(g.points[0][1])]);
+          if (g.closed) __tinyPushSeg(__sp, w2sx(g.points[g.points.length - 1][0]), w2sy(g.points[g.points.length - 1][1]), w2sx(g.points[0][0]), w2sy(g.points[0][1]));
         }
         return;
       }
@@ -1640,10 +1923,22 @@
       var px = Math.round(w2sx(cx)), py = Math.round(w2sy(cy));
       if (px < 0 || py < 0 || px >= cw || py >= ch) return;
       var key = py * cw + px;
-      if (!pixels.has(key)) pixels.set(key, cssToRgb(resolveColor(g)));
+      if (__tinyStamp[key] !== __tinyStampGen) { // first colour wins, as before
+        __tinyStamp[key] = __tinyStampGen;
+        var ck2 = g._ckey; if (ck2 === undefined) ck2 = (g.color === undefined || g.color === null ? 256 : g.color) + '|' + (g.layer || '0');
+        var rgbK2 = tinyRgbCache[ck2];
+        if (!rgbK2) { var rgb02 = cssToRgb(resolveColor(g)); rgbK2 = tinyRgbCache[ck2] = { rgb: rgb02, packed: (rgb02[0] << 16) | (rgb02[1] << 8) | rgb02[2], rgbStr: 'rgb(' + rgb02[0] + ',' + rgb02[1] + ',' + rgb02[2] + ')' }; }
+        var __dp = __tinyDotPool(rgbK2.packed, rgbK2.rgbStr);
+        if (__dp.n >= __dp.buf.length) __tinyFlushDot(__dp, cw, dot);
+        if (!__dp.tot) __dp.seq = ++__tinySeq; // first push this frame (see __tinyPushSeg)
+        __dp.buf[__dp.n++] = key;
+        __dp.tot++;
+        __tinyDotTotal++;
+      }
     }
-    state.doc.entities.forEach(plot);
-    if (!pixels.size && !strokes.size) return;
+    if (spatialIndex && flatOps) { var _tq = querySpatialIndex(x0, y0, x1, y1); for (var _ti = 0; _ti < _tq.length; _ti++) { var _op = flatOps[_tq[_ti]]; if (_op && _op.type !== 'groupOpen') plot(_op); } }
+    else state.doc.entities.forEach(plot);
+    if (!__tinySegTotal && !__tinyDotTotal) return;
     // draw the dots, batched by color (one fillStyle per color).
     // V192: the dot size follows minMarkPx() — 1 device px at the opening
     // zoom (scale*dpr < 1), growing smoothly to 1 CSS px (dpr device px)
@@ -1653,43 +1948,54 @@
     // before: there they are sparse and need the size to be seen at all.
     // 1-CSS-px dots are NOT used at the opening zoom: the marks are dense
     // there and would merge into solid grey blobs (the v1.7.9 lesson).
-    var dot = (state.scale * dpr >= 0.3) ? minMarkPx() : 2;
-    if (pixels.size) {
-      var byColor = new Map();
-      pixels.forEach(function (rgb, key) {
-        var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
-        var arr = byColor.get(k);
-        if (!arr) { arr = []; byColor.set(k, arr); }
-        arr.push(key);
-      });
-      byColor.forEach(function (arr, k) {
-        var p = k.split(',');
-        ctx.fillStyle = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
-        for (var i = 0; i < arr.length; i++) {
-          var key = arr[i];
-          ctx.fillRect(key % cw, (key / cw) | 0, dot, dot);
-        }
-      });
+    if (__tinyDotTotal) {
+      // V199: draw colour batches in THIS frame's first-seen order, not
+      // the pools' creation order (frozen from the first render).
+      __tinyDrawArr.length = 0;
+      __tinyDotPools.forEach(function (p) { if (p.n) __tinyDrawArr.push(p); });
+      __tinyDrawArr.sort(function (a, b) { return a.seq - b.seq; });
+      for (var __di = 0; __di < __tinyDrawArr.length; __di++) __tinyDrawDot(__tinyDrawArr[__di], cw, dot);
     }
     // V193: tiny strokes are THIN (1 device px, like DWG) while the main
     // loop keeps minMarkPx() — the walls stay bold and the micro-detail
     // reads as fine linework, not fat dots. Batched per colour, one
     // stroke each, so a chain of connected tiny segments renders as a
     // continuous line.
-    if (strokes.size) {
-      ctx.lineWidth = 1;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      strokes.forEach(function (arr, k) {
-        var p = k.split(',');
-        ctx.strokeStyle = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
-        ctx.beginPath();
-        for (var i = 0; i < arr.length; i++) {
-          var s = arr[i];
-          ctx.moveTo(s[0], s[1]);
-          ctx.lineTo(s[2], s[3]);
-        }
-        ctx.stroke();
+    if (__tinySegTotal) {
+      __tinyDrawArr.length = 0;
+      __tinySegPools.forEach(function (p) { if (p.n) __tinyDrawArr.push(p); });
+      __tinyDrawArr.sort(function (a, b) { return a.seq - b.seq; });
+      for (var __si = 0; __si < __tinyDrawArr.length; __si++) __tinyDrawSeg(__tinyDrawArr[__si]);
+    }
+    // V198-GC: size the pools ONCE from this first (warm-up) frame's
+    // per-colour totals. The opening view is the overview, which sees
+    // every leaf, so its totals bound later views (x3 headroom for the
+    // mid-zoom micro-leaves the overview's 0.2px cull drops — B2's peak
+    // is 2.31x its overview total). This runs
+    // here, between frames — never mid-gesture — and the old buffers are
+    // already drawn (n=0), so no copy is needed. A later view that still
+    // exceeds a pool flushes instead (safety valve).
+    // V198-GC adaptive sizing: a pool that flushed this frame (its tot
+    // exceeded its buffer) grows 2x for the next frame. This runs here,
+    // after the draw phase and between frames — never mid-gesture — and
+    // the old buffer is already drawn (n is reset at the next call), so
+    // no copy is needed. One flush frame can reorder dots over segments
+    // at crossings; every later frame at that view is flush-free.
+    __tinySegPools.forEach(function (p) {
+      if (p.tot * 4 > p.buf.length) p.buf = new Float64Array(Math.ceil(p.tot * 2) * 4);
+    });
+    __tinyDotPools.forEach(function (p) {
+      if (p.tot > p.buf.length) p.buf = new Int32Array(Math.ceil(p.tot * 2));
+    });
+    if (!__tinySized) {
+      __tinySized = true;
+      __tinySegPools.forEach(function (p) {
+        var need = Math.ceil(p.tot * 3);
+        if (need > __TINY_SEG_CAP) p.buf = new Float64Array(need * 4);
+      });
+      __tinyDotPools.forEach(function (p) {
+        var needD = Math.ceil(p.tot * 3);
+        if (needD > __TINY_DOT_CAP) p.buf = new Int32Array(needD);
       });
     }
   }
@@ -1716,6 +2022,7 @@
       if (isFinite(state.scale) && state.scale > 0) return;
     }
     colorCache = {};
+    tinyRgbCache = {};
     renderSeq++;
     ctx.fillStyle = bgColor();
     ctx.fillRect(0, 0, r.width * dpr, r.height * dpr);
@@ -4694,7 +5001,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.20', code: 56 };
+  var APP_VERSION = { version: '1.8.21', code: 57 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
@@ -4872,6 +5179,11 @@
     geomCacheSize: geomCacheSize, geomCacheEnforceCap: geomCacheEnforceCap,
     refreshCacheSizeLabel: refreshCacheSizeLabel,
     flatLeaves: function () { if (flatDirty || !flatLeaves) buildFlatLeaves(); return flatLeaves; },
-    isFlatDirty: function () { return flatDirty; }
+    isFlatDirty: function () { return flatDirty; },
+    // V199: spatial-index accessors for the test suite (test-v197.mjs) —
+    // same debug-handle pattern as buildFlatLeaves/drawTinyPixels above.
+    flatOps: function () { if (flatDirty || !flatLeaves) buildFlatLeaves(); return flatOps; },
+    spatialIndex: function () { return spatialIndex; },
+    buildSpatialIndex: buildSpatialIndex, querySpatialIndex: querySpatialIndex
   };
 })();
