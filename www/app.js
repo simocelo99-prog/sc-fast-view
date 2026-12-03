@@ -823,7 +823,26 @@
     var showGiants = settings.showGiantLoops;
     var sdp = state.scale * dpr;
     var tooSmallT = 1.5 / sdp;
-    ctx.lineWidth = lineWidth();
+    // V196 (2026-12-03): length-aware stroke width + the text-leaf drop
+    // fix. Two separate defects made the villas read as grey dots:
+    // (1) every main-loop segment drew at minMarkPx (3 device px at
+    // mid-zoom), so a 1-2 px wall piece became a 3x3 square — a dot, not
+    // a line. A segment shorter than 2x the bold width now draws at 1
+    // device px (a dash); longer segments keep the bold width. Nothing
+    // is hidden: every segment is still drawn, only thinner when short.
+    // (2) THE DROP BUG: the text branch calls flush(), which sets
+    // pathOpen=false, and the colour-change block only re-opens the path
+    // when the colour changes — so a same-colour run following a label
+    // was appended to the path while pathOpen was false, and the next
+    // colour change discarded it via beginPath() without ever stroking
+    // it. At the frame-9 view that dropped 43,058 of 49,707 main-loop
+    // segments (87%) — most of the villa walls were never painted at
+    // all. The per-segment helpers below re-open the path whenever it
+    // is not open (colour, width or pathOpen), so no segment is lost.
+    var boldW = lineWidth();
+    var thinW = 1;
+    var thinLen = 2 * boldW;
+    ctx.lineWidth = boldW;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     // Canvas text direction: the app document is RTL (Arabic UI), and a
@@ -833,6 +852,41 @@
     ctx.direction = 'ltr';
     var curColor = null, pathOpen = false;
     function flush() { if (pathOpen) { ctx.stroke(); pathOpen = false; } }
+    var curW = null;
+    var pathEndX = 0, pathEndY = 0, needMove = false;
+    // Fast path: when the bold width is already 1 (overview / low zoom)
+    // every segment is thin, so skip the per-segment length measurement.
+    var widthVaries = boldW > thinW;
+    function segWidth(len) { return len < thinLen ? thinW : boldW; }
+    function segWFor(x1, y1, x2, y2) {
+      if (!widthVaries) return boldW;
+      var dx = x2 - x1, dy = y2 - y1;
+      return segWidth(Math.sqrt(dx * dx + dy * dy));
+    }
+    function segTo(c, x, y) {
+      var w = segWFor(pathEndX, pathEndY, x, y);
+      if (!pathOpen || w !== curW || c !== curColor) {
+        flush();
+        ctx.strokeStyle = c; ctx.lineWidth = w; curColor = c; curW = w;
+        ctx.beginPath(); pathOpen = true;
+        ctx.moveTo(pathEndX, pathEndY);
+      } else if (needMove) {
+        ctx.moveTo(pathEndX, pathEndY);
+      }
+      needMove = false;
+      ctx.lineTo(x, y); pathEndX = x; pathEndY = y;
+    }
+    function segMove(x, y) { pathEndX = x; pathEndY = y; needMove = true; }
+    function segLine(c, x1, y1, x2, y2) {
+      var w = segWFor(x1, y1, x2, y2);
+      if (!pathOpen || w !== curW || c !== curColor) {
+        flush();
+        ctx.strokeStyle = c; ctx.lineWidth = w; curColor = c; curW = w;
+        ctx.beginPath(); pathOpen = true;
+      }
+      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+      pathEndX = x2; pathEndY = y2; needMove = false;
+    }
     // One fill loop (outer boundary or hole) as a closed subpath, with
     // the same LOD stride as the stroke path below.
     function fillLoop(pts, b) {
@@ -976,16 +1030,8 @@
       }
       var c = colorCache[g._ckey];
       if (c === undefined) { c = resolveColor(g); colorCache[g._ckey] = c; }
-      if (c !== curColor) {
-        flush();
-        ctx.strokeStyle = c;
-        curColor = c;
-        ctx.beginPath();
-        pathOpen = true;
-      }
       if (g.type === 'line') {
-        ctx.moveTo(w2sx(g.x1), w2sy(g.y1));
-        ctx.lineTo(w2sx(g.x2), w2sy(g.y2));
+        segLine(c, w2sx(g.x1), w2sy(g.y1), w2sx(g.x2), w2sy(g.y2));
       } else if (g.type === 'polyline') {
         if (!g.points || g.points.length < 2) continue;
         var pts = g.points, n = pts.length;
@@ -1000,21 +1046,30 @@
           if (screenPx > 0) step = Math.max(1, Math.floor(n / Math.max(1, screenPx)));
         }
         for (var k = 0; k < n; k += step) {
-          if (k === 0) ctx.moveTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
-          else ctx.lineTo(w2sx(pts[k][0]), w2sy(pts[k][1]));
+          if (k === 0) segMove(w2sx(pts[k][0]), w2sy(pts[k][1]));
+          else segTo(c, w2sx(pts[k][0]), w2sy(pts[k][1]));
         }
         // always end at the last point so the line reaches its true end
-        if (step > 1 && (n - 1) % step !== 0) ctx.lineTo(w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
-        if (g.closed) ctx.closePath();
+        if (step > 1 && (n - 1) % step !== 0) segTo(c, w2sx(pts[n - 1][0]), w2sy(pts[n - 1][1]));
+        // closing edge bucketed by its own length (closePath would use
+        // whatever width the last segment set)
+        if (g.closed) segTo(c, w2sx(pts[0][0]), w2sy(pts[0][1]));
       } else if (g.type === 'circle') {
         var cx = w2sx(g.cx), cy = w2sy(g.cy), r = Math.max(0.5, g.r * sdp);
+        var cw = widthVaries ? segWidth(2 * Math.PI * r) : boldW;
+        if (!pathOpen || cw !== curW || c !== curColor) {
+          flush();
+          ctx.strokeStyle = c; ctx.lineWidth = cw; curColor = c; curW = cw;
+          ctx.beginPath(); pathOpen = true;
+        }
         ctx.moveTo(cx + r, cy);
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        pathEndX = cx + r; pathEndY = cy; needMove = false;
       } else if (g.type === 'point') {
         var s = 3 * dpr;
         var x = w2sx(g.x), y = w2sy(g.y);
-        ctx.moveTo(x - s, y); ctx.lineTo(x + s, y);
-        ctx.moveTo(x, y - s); ctx.lineTo(x, y + s);
+        segLine(c, x - s, y, x + s, y);
+        segLine(c, x, y - s, x, y + s);
       }
     }
     flush();
@@ -4639,7 +4694,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.19', code: 55 };
+  var APP_VERSION = { version: '1.8.20', code: 56 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
