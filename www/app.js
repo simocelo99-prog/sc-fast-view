@@ -1495,11 +1495,31 @@
     // lags the gesture instead of queueing up. A spatial index is the
     // future optimisation if that lag ever bites in the field — it must
     // never be bought back by dropping content.
+    // V193 (2026-12-02): a dot is the wrong shape for a sub-pixel LINE or
+    // POLYLINE — one square at the bbox centre destroys direction,
+    // endpoints and connectivity, so the villas' interior micro-detail
+    // (2–7 cm segments, e.g. a 16-segment fixture curve) collapsed to
+    // isolated 3-device-px squares and read as grey dots, not lines, on
+    // 1.8.18. Tiny line/polyline leaves are therefore STROKED through
+    // their real endpoints at 1 device px (below), so connected chains
+    // render as continuous thin lines the way DWG renders them. The
+    // main loop keeps V192's bold lines; only the micro-detail goes thin.
+    // Degenerate line/polyline leaves (< 0.2 device px in both dims —
+    // zero-size polylines, sub-1 cm features) are culled here: they
+    // cannot form a visible line in any viewer. Filled leaves are
+    // never culled — a tiny fill is an area and still gets its dot.
+    // The cull is in device px, so the same leaf reappears when the user
+    // zooms close enough for it to have extent — nothing is deleted
+    // from the file.
     var cw = canvas.width, ch = canvas.height;
     if (!cw || !ch) return;
     // collect distinct device pixels (first color wins if several
     // entities land on the same pixel)
     var pixels = new Map();
+    // V193: sub-pixel line/polyline leaves collected as stroke segments
+    // (device coords) instead of centre dots, so a chain of connected
+    // tiny segments renders as a continuous line.
+    var strokes = new Map();
     var scale = state.scale;
     function plot(g) {
       if (!g || g._deleted) return;
@@ -1532,6 +1552,35 @@
       // only sub-pixel entities (both dims < 2 device px) — larger ones
       // are drawn by the normal path
       if ((b.maxX - b.minX) * scale * dpr >= 2 || (b.maxY - b.minY) * scale * dpr >= 2) return;
+      // V193: cull degenerate line/polyline leaves whose extent is < 0.2
+      // device px at this zoom — a 1 cm feature at sdp 20; it cannot
+      // form a visible line in any viewer, and the file is full of
+      // zero-size polylines (all points identical) that only add
+      // speckle. Filled leaves are NOT culled: a tiny fill is an area
+      // and still gets its dot. The cull is in device px, so the same
+      // leaf reappears when the user zooms close enough for it to have
+      // extent.
+      if ((g.type === 'line' || g.type === 'polyline') && !g.fill && (b.maxX - b.minX) * scale * dpr < 0.2 && (b.maxY - b.minY) * scale * dpr < 0.2) return;
+      // V193: a sub-pixel line/polyline is STROKED through its real
+      // endpoints (it keeps direction and connects to its neighbours)
+      // instead of collapsing to one centre dot (which destroys the
+      // chain). Filled leaves stay dots: a tiny fill is an area, and a
+      // 1px outline would misrepresent it as hollow.
+      if ((g.type === 'line' || g.type === 'polyline') && !g.fill) {
+        var rgb = cssToRgb(resolveColor(g));
+        var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
+        var arr = strokes.get(k);
+        if (!arr) { arr = []; strokes.set(k, arr); }
+        if (g.type === 'line') {
+          arr.push([w2sx(g.x1), w2sy(g.y1), w2sx(g.x2), w2sy(g.y2)]);
+        } else if (g.points && g.points.length > 1) {
+          for (var i = 1; i < g.points.length; i++) {
+            arr.push([w2sx(g.points[i - 1][0]), w2sy(g.points[i - 1][1]), w2sx(g.points[i][0]), w2sy(g.points[i][1])]);
+          }
+          if (g.closed) arr.push([w2sx(g.points[g.points.length - 1][0]), w2sy(g.points[g.points.length - 1][1]), w2sx(g.points[0][0]), w2sy(g.points[0][1])]);
+        }
+        return;
+      }
       var cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
       var px = Math.round(w2sx(cx)), py = Math.round(w2sy(cy));
       if (px < 0 || py < 0 || px >= cw || py >= ch) return;
@@ -1539,7 +1588,7 @@
       if (!pixels.has(key)) pixels.set(key, cssToRgb(resolveColor(g)));
     }
     state.doc.entities.forEach(plot);
-    if (!pixels.size) return;
+    if (!pixels.size && !strokes.size) return;
     // draw the dots, batched by color (one fillStyle per color).
     // V192: the dot size follows minMarkPx() — 1 device px at the opening
     // zoom (scale*dpr < 1), growing smoothly to 1 CSS px (dpr device px)
@@ -1550,21 +1599,44 @@
     // 1-CSS-px dots are NOT used at the opening zoom: the marks are dense
     // there and would merge into solid grey blobs (the v1.7.9 lesson).
     var dot = (state.scale * dpr >= 0.3) ? minMarkPx() : 2;
-    var byColor = new Map();
-    pixels.forEach(function (rgb, key) {
-      var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
-      var arr = byColor.get(k);
-      if (!arr) { arr = []; byColor.set(k, arr); }
-      arr.push(key);
-    });
-    byColor.forEach(function (arr, k) {
-      var p = k.split(',');
-      ctx.fillStyle = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
-      for (var i = 0; i < arr.length; i++) {
-        var key = arr[i];
-        ctx.fillRect(key % cw, (key / cw) | 0, dot, dot);
-      }
-    });
+    if (pixels.size) {
+      var byColor = new Map();
+      pixels.forEach(function (rgb, key) {
+        var k = rgb[0] + ',' + rgb[1] + ',' + rgb[2];
+        var arr = byColor.get(k);
+        if (!arr) { arr = []; byColor.set(k, arr); }
+        arr.push(key);
+      });
+      byColor.forEach(function (arr, k) {
+        var p = k.split(',');
+        ctx.fillStyle = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
+        for (var i = 0; i < arr.length; i++) {
+          var key = arr[i];
+          ctx.fillRect(key % cw, (key / cw) | 0, dot, dot);
+        }
+      });
+    }
+    // V193: tiny strokes are THIN (1 device px, like DWG) while the main
+    // loop keeps minMarkPx() — the walls stay bold and the micro-detail
+    // reads as fine linework, not fat dots. Batched per colour, one
+    // stroke each, so a chain of connected tiny segments renders as a
+    // continuous line.
+    if (strokes.size) {
+      ctx.lineWidth = 1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      strokes.forEach(function (arr, k) {
+        var p = k.split(',');
+        ctx.strokeStyle = 'rgb(' + p[0] + ',' + p[1] + ',' + p[2] + ')';
+        ctx.beginPath();
+        for (var i = 0; i < arr.length; i++) {
+          var s = arr[i];
+          ctx.moveTo(s[0], s[1]);
+          ctx.lineTo(s[2], s[3]);
+        }
+        ctx.stroke();
+      });
+    }
   }
 
   // Frames actually drawn (not queued): the loading overlay waits for
@@ -4567,7 +4639,7 @@
   // The app checks GitHub Releases for a newer version and offers a one-tap
   // download from inside the app. The repo must be public for the check to
   // work without a login. Keep APP_VERSION in sync with www/version.json.
-  var APP_VERSION = { version: '1.8.18', code: 54 };
+  var APP_VERSION = { version: '1.8.19', code: 55 };
   var UPDATE_API = 'https://api.github.com/repos/simocelo99-prog/sc-fast-view/releases/latest';
   var pendingUpdateUrl = '';
   var pendingUpdateTag = '';
